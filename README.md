@@ -13,6 +13,7 @@ Backend fuer ein Baum-Management-System mit JWT-gesicherter REST-API, Domain-Mod
 - Domaene: `Entities/` modelliert Baeume (inkl. Geo/Fachdaten), Inspektionen mit Teilpruefungen, Bilder und Massnahmen.
 - Services: `AuthService`, `GreenAreaService`, `TreeService`, `InspectionService`, `ImageService`, `ArboriculturalMeasuresService` kapseln Fachlogik und User-Scoping.
 - Controller: CRUD-Endpunkte unter `Controllers/` mit Pfaden wie `api/Trees/Create`, `api/Inspections/ByTreeId/{id}`, `api/Images/GetImages/{treeId}`.
+- Bilder: `api/Images/GetImages/{treeId}` liefert nur Metadaten (ohne Bilddaten). Die Bilddatei selbst kommt über `api/Images/{id}/content` mit `Cache-Control: private, max-age=31536000, immutable` und ETag, damit der Browser sie cacht. Ein Update legt deshalb ein neues Bild mit neuer ID an.
 - Datenzugriff: `Data/AppDbContext` mit EF Core; Index auf (`UserId`, `Number`) bei `Tree` verhindert Nummern-Duplikate pro Nutzer.
 
 ## Setup & Run
