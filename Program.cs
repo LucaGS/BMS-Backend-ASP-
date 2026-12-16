@@ -77,6 +77,18 @@ else
 // ---------------------------------------------------------
 // Authentifizierung / Autorisierung 
 // ---------------------------------------------------------
+// Signing key comes only from the environment (AppSettings__Token), never from appsettings.json.
+// Fails fast outside Development if it is missing or too short.
+using (var startupLoggerFactory = LoggerFactory.Create(b => b.AddConsole()))
+{
+    var jwtKey = JwtSigningKey.Resolve(
+        builder.Configuration,
+        builder.Environment,
+        startupLoggerFactory.CreateLogger("JwtSigningKey"));
+    // Normalize so token creation (AuthService) and validation read the same value.
+    builder.Configuration[JwtSigningKey.ConfigKey] = jwtKey;
+}
+
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
     {
@@ -87,8 +99,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateAudience = true,
             ValidAudience = builder.Configuration["AppSettings:Audience"],
             ValidateLifetime = true,
-            IssuerSigningKey = new SymmetricSecurityKey(
-                Encoding.UTF8.GetBytes(builder.Configuration["AppSettings:Token"]!)),
+            IssuerSigningKey = new SymmetricSecurityKey(JwtSigningKey.GetBytes(builder.Configuration)),
             ValidateIssuerSigningKey = true
         };
     });

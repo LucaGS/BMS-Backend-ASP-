@@ -18,13 +18,31 @@ Lokales Dev (InMemory-DB):
 3. Swagger/Scalar-Doku im Dev-Modus unter `/openapi/v1.json` bzw. UI ueber Scalar.
 
 Stage/Prod mit PostgreSQL:
-1. Environment setzen: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `POSTGRES_PASSWORD`. Optional `CORS_ALLOWED_ORIGINS` fuer Frontends.
+1. Environment setzen: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `POSTGRES_PASSWORD`, `AppSettings__Token` (JWT-Schluessel, siehe unten). Optional `CORS_ALLOWED_ORIGINS` fuer Frontends.
 2. `ASPNETCORE_ENVIRONMENT=Production` (Migrationen laufen beim Start).
 3. `dotnet run`
 
 Auth nutzen:
 1. `POST /api/Auth/Register` mit `Username`, `Password`, `Email`.
 2. `POST /api/Auth/Login` -> JWT aus `token` nehmen und als `Authorization: Bearer <token>` fuer geschuetzte Endpunkte senden.
+
+## JWT-Signaturschluessel
+Der Schluessel steht **nicht** in `appsettings.json`, sondern wird nur aus der Umgebung gelesen:
+- `AppSettings__Token` (bevorzugt), sonst `JWT_SECRET_KEY` (alter Name, wird weiter unterstuetzt).
+- Mindestens 64 Bytes (HS512). Erzeugen z. B. mit `openssl rand -base64 64 | tr -d '\n'`.
+- Ausserhalb von Development startet die App ohne gueltigen Schluessel **nicht** (Fail-fast).
+- In Development wird ohne Schluessel ein zufaelliger Schluessel pro Start erzeugt (Tokens gelten dann nur bis zum Neustart). Fuer feste Tokens lokal z. B. `export AppSettings__Token=...` setzen.
+
+### Schluessel auf Railway rotieren
+1. Neuen Schluessel erzeugen: `openssl rand -base64 64 | tr -d '\n'`.
+2. Railway -> Projekt **BMS** -> Service **BMS BACKEND** -> Tab **Variables**, je Environment (`production`, `Demo`) einzeln:
+   - `AppSettings__Token` auf den neuen Wert setzen.
+   - Den alten `JWT_SECRET_KEY` loeschen, damit nur noch ein Schluessel existiert.
+3. Railway zeigt die Aenderung als "staged changes" an -> **Deploy** klicken. Der Service startet mit dem neuen Schluessel neu.
+4. Folge: Alle bisher ausgegebenen Tokens sind ungueltig, alle Nutzer muessen sich neu einloggen. Das ist bei einer Rotation gewollt.
+5. Pruefen: Deploy-Logs ohne `JWT signing key is missing`, danach Login im Frontend testen.
+
+Jeder Schluessel, der jemals im Git-Verlauf stand, gilt als kompromittiert und muss rotiert werden (aus der Git-Historie zu loeschen reicht nicht, da das Repo oeffentlich ist).
 
 ## Tests
 - Alle Tests: `dotnet test`
