@@ -14,6 +14,7 @@ namespace DotNet8.WebApi.Data
         public DbSet<GreenArea> GreenAreas { get; set; }
         public DbSet<Image> Images { get; set; }
         public DbSet<ArboriculturalMeasure> ArboriculturalMeasures { get; set; }
+        public DbSet<GreenAreaShareLink> GreenAreaShareLinks { get; set; }
 
     }
 }
