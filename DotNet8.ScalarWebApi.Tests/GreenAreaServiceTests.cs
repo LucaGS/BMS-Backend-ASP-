@@ -29,4 +29,31 @@ public class GreenAreaServiceTests
         Assert.True(deleted);
         Assert.Empty(context.GreenAreas);
     }
+
+    [Fact]
+    public async Task CreateAndUpdate_StoreOptionalContact()
+    {
+        await using var context = TestingHelpers.CreateContext();
+        var service = new GreenAreaService(context);
+        var created = await service.CreateGreenArea(new CreateGreenAreaDto
+        {
+            Name = "Park",
+            ContactName = "  Erika Muster ",
+            ContactEmail = "erika@example.org"
+        }, userId: 1);
+
+        Assert.Equal("Erika Muster", created.ContactName);
+        Assert.Equal("erika@example.org", created.ContactEmail);
+
+        var updated = await service.UpdateGreenAreaAsync(created.Id, new UpdateGreenAreaDto
+        {
+            Name = "Park",
+            ContactName = " ",
+            ContactEmail = null
+        }, userId: 1);
+
+        Assert.NotNull(updated);
+        Assert.Null(updated!.ContactName);
+        Assert.Null(updated.ContactEmail);
+    }
 }

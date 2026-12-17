@@ -14,8 +14,9 @@ namespace DotNet8.WebApi.Services
                 Name = request.Name,
                 UserId = userId,
                 Longitude = request.Longitude,
-                Latitude = request.Latitude
-
+                Latitude = request.Latitude,
+                ContactName = Normalize(request.ContactName),
+                ContactEmail = Normalize(request.ContactEmail)
             };
 
             context.GreenAreas.Add(greenArea);
@@ -42,9 +43,16 @@ namespace DotNet8.WebApi.Services
             greenArea.Name = request.Name;
             greenArea.Longitude = request.Longitude;
             greenArea.Latitude = request.Latitude;
+            greenArea.ContactName = Normalize(request.ContactName);
+            greenArea.ContactEmail = Normalize(request.ContactEmail);
 
             await context.SaveChangesAsync();
             return greenArea;
+        }
+
+        private static string? Normalize(string? value)
+        {
+            return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
         }
 
         public async Task<bool> DeleteGreenAreaAsync(int greenAreaId, int userId)
