@@ -477,6 +477,49 @@ namespace DotNet8.WebApi.Migrations
                     b.ToTable("GreenAreas");
                 });
 
+            modelBuilder.Entity("DotNet8.WebApi.Entities.GreenAreaShareLink", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("AccessCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("GreenAreaId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("LastAccessedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Token")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("GreenAreaId");
+
+                    b.HasIndex("Token")
+                        .IsUnique();
+
+                    b.ToTable("GreenAreaShareLinks");
+                });
+
             modelBuilder.Entity("DotNet8.WebApi.Entities.Image", b =>
                 {
                     b.Property<int>("Id")

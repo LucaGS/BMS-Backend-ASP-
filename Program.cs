@@ -8,6 +8,8 @@ using Microsoft.IdentityModel.Tokens;
 using Npgsql.EntityFrameworkCore.PostgreSQL;
 using Scalar.AspNetCore;
 using System.Text;
+using System.Threading.RateLimiting;
+using DotNet8.WebApi.Controllers;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -116,6 +118,27 @@ builder.Services.AddScoped<ITreeService, TreeService>();
 builder.Services.AddScoped<IInspectionService, InspectionService>();
 builder.Services.AddScoped<IImageService, ImageService>();
 builder.Services.AddScoped<IArboriculturalMeasuresService, ArboriculturalMeasuresService>();
+builder.Services.AddScoped<IShareLinkService, ShareLinkService>();
+
+// Oeffentliche Kunden-Links: Anfragen pro Client begrenzen, damit niemand Tokens durchprobieren kann.
+// Hinter dem Railway-Proxy steht die echte Client-IP in X-Forwarded-For.
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy(PublicShareController.RateLimitPolicy, context =>
+    {
+        var forwardedFor = context.Request.Headers["X-Forwarded-For"].ToString();
+        var clientKey = !string.IsNullOrWhiteSpace(forwardedFor)
+            ? forwardedFor.Split(',')[0].Trim()
+            : context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(clientKey, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 300,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0
+        });
+    });
+});
 
 var app = builder.Build();
 
@@ -169,6 +192,7 @@ app.Use(async (context, next) =>
 app.UseCors(CorsPolicyName);
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 
 // Map endpoints
 app.MapControllers();
