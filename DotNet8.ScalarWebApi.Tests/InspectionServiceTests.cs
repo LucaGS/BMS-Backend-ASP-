@@ -32,7 +32,7 @@ public class InspectionServiceTests
             IsSafeForTraffic = true,
             NewInspectionIntervall = 12,
             DevelopmentalStage = "Mature",
-            Vitality = 5,
+            Vitality = "5",
             Description = "No issues",
             CrownInspection = new CreateCrownInspectionDto { Notes = "Healthy crown", Description = "Crown detail", AbioticDisturbance = true, TorsionCrack = true },
             TrunkInspection = new CreateTrunkInspectionDto { Notes = "Minor trunk scratch", Description = "Trunk detail", AbioticDisturbance = true, Wobbles = true },
@@ -114,7 +114,7 @@ public class InspectionServiceTests
             IsSafeForTraffic = true,
             NewInspectionIntervall = 12,
             DevelopmentalStage = "Initial",
-            Vitality = 3,
+            Vitality = "3",
             Description = "Init",
             CrownInspection = new CreateCrownInspectionDto { Notes = "c", Description = "c" },
             TrunkInspection = new CreateTrunkInspectionDto { Notes = "t", Description = "t" },
@@ -127,7 +127,7 @@ public class InspectionServiceTests
             IsSafeForTraffic = false,
             NewInspectionIntervall = 6,
             DevelopmentalStage = "Updated",
-            Vitality = 1,
+            Vitality = "1",
             Description = "Changed",
             ArboriculturalMeasureIds = new List<int> { measure.Id },
             CrownInspection = new CreateCrownInspectionDto { Notes = "c2", Description = "c2", AbioticDisturbance = true },
@@ -181,5 +181,32 @@ public class InspectionServiceTests
         Assert.True(deleted);
         Assert.Equal(first.Id, treeAfter.LastInspectionId);
         Assert.True(treeAfter.NextInspection > DateTime.MinValue);
+    }
+
+    [Fact]
+    public async Task GetLatestInspectionsByGreenAreaIdAsync_ReturnsOnlyLatestInspectionPerTreeOfArea()
+    {
+        await using var context = CreateContext();
+        var older = new Inspection { TreeId = 1, UserId = 1, Description = "alt" };
+        var latest = new Inspection { TreeId = 1, UserId = 1, Description = "neu" };
+        var otherArea = new Inspection { TreeId = 3, UserId = 1 };
+        var otherUser = new Inspection { TreeId = 4, UserId = 2 };
+        await context.Inspections.AddRangeAsync(older, latest, otherArea, otherUser);
+        await context.SaveChangesAsync();
+
+        await context.Trees.AddRangeAsync(
+            new Tree { Id = 1, UserId = 1, Number = 1, GreenAreaId = 10, LastInspectionId = latest.Id },
+            new Tree { Id = 2, UserId = 1, Number = 2, GreenAreaId = 10, LastInspectionId = null },
+            new Tree { Id = 3, UserId = 1, Number = 3, GreenAreaId = 20, LastInspectionId = otherArea.Id },
+            new Tree { Id = 4, UserId = 2, Number = 4, GreenAreaId = 10, LastInspectionId = otherUser.Id });
+        await context.SaveChangesAsync();
+
+        var service = new InspectionService(context);
+
+        var inspections = await service.GetLatestInspectionsByGreenAreaIdAsync(greenAreaId: 10, userId: 1);
+
+        var inspection = Assert.Single(inspections);
+        Assert.Equal(latest.Id, inspection.Id);
+        Assert.Equal("neu", inspection.Description);
     }
 }
