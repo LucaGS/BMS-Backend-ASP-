@@ -49,21 +49,6 @@ namespace DotNet8.WebApi.Controllers
             return Ok(inspection);
         }
 
-        /// <summary>
-        /// Letzte Kontrolle je Baum einer Grünfläche in einem Aufruf (statt einer Anfrage pro Baum).
-        /// </summary>
-        [HttpGet("LatestByGreenAreaId/{greenAreaId}")]
-        public async Task<IActionResult> GetLatestInspectionsByGreenAreaId(int greenAreaId)
-        {
-            if (!currentUserService.TryGetUserId(out var userId))
-            {
-                return Unauthorized("User ID not found in token.");
-            }
-
-            var inspections = await inspectionService.GetLatestInspectionsByGreenAreaIdAsync(greenAreaId, userId);
-            return Ok(inspections);
-        }
-
         [HttpGet("GetAll")]
         public async Task<IActionResult> GetAllInspections()
         {

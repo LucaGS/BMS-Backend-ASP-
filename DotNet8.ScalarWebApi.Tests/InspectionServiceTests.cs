@@ -182,31 +182,4 @@ public class InspectionServiceTests
         Assert.Equal(first.Id, treeAfter.LastInspectionId);
         Assert.True(treeAfter.NextInspection > DateTime.MinValue);
     }
-
-    [Fact]
-    public async Task GetLatestInspectionsByGreenAreaIdAsync_ReturnsOnlyLatestInspectionPerTreeOfArea()
-    {
-        await using var context = CreateContext();
-        var older = new Inspection { TreeId = 1, UserId = 1, Description = "alt" };
-        var latest = new Inspection { TreeId = 1, UserId = 1, Description = "neu" };
-        var otherArea = new Inspection { TreeId = 3, UserId = 1 };
-        var otherUser = new Inspection { TreeId = 4, UserId = 2 };
-        await context.Inspections.AddRangeAsync(older, latest, otherArea, otherUser);
-        await context.SaveChangesAsync();
-
-        await context.Trees.AddRangeAsync(
-            new Tree { Id = 1, UserId = 1, Number = 1, GreenAreaId = 10, LastInspectionId = latest.Id },
-            new Tree { Id = 2, UserId = 1, Number = 2, GreenAreaId = 10, LastInspectionId = null },
-            new Tree { Id = 3, UserId = 1, Number = 3, GreenAreaId = 20, LastInspectionId = otherArea.Id },
-            new Tree { Id = 4, UserId = 2, Number = 4, GreenAreaId = 10, LastInspectionId = otherUser.Id });
-        await context.SaveChangesAsync();
-
-        var service = new InspectionService(context);
-
-        var inspections = await service.GetLatestInspectionsByGreenAreaIdAsync(greenAreaId: 10, userId: 1);
-
-        var inspection = Assert.Single(inspections);
-        Assert.Equal(latest.Id, inspection.Id);
-        Assert.Equal("neu", inspection.Description);
-    }
 }
