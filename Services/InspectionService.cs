@@ -235,6 +235,29 @@ namespace DotNet8.WebApi.Services
                 .ToListAsync();
         }
 
+        public async Task<List<Inspection>> GetLatestInspectionsByGreenAreaIdAsync(int greenAreaId, int userId)
+        {
+            var lastInspectionIds = await context.Trees
+                .Where(tree => tree.GreenAreaId == greenAreaId && tree.UserId == userId && tree.LastInspectionId != null)
+                .Select(tree => tree.LastInspectionId!.Value)
+                .ToListAsync();
+
+            if (lastInspectionIds.Count == 0)
+            {
+                return new List<Inspection>();
+            }
+
+            return await context.Inspections
+                .AsNoTracking()
+                .AsSplitQuery()
+                .Include(inspection => inspection.CrownInspection)
+                .Include(inspection => inspection.TrunkInspection)
+                .Include(inspection => inspection.StemBaseInspection)
+                .Include(inspection => inspection.ArboriculturalMeasures)
+                .Where(inspection => lastInspectionIds.Contains(inspection.Id) && inspection.UserId == userId)
+                .ToListAsync();
+        }
+
         public Task<Inspection?> GetInspectionByIdAsync(int inspectionId, int userId)
         {
             return context.Inspections
