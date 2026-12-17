@@ -6,31 +6,46 @@ namespace DotNet8.WebApi.Services
     public interface IImageService
     {
         /// <summary>
-        /// Creates a new green area for the specified user.
+        /// Creates a new image for a tree owned by the specified user.
         /// </summary>
         /// <param name="request">The creation payload supplied by the client.</param>
         /// <param name="userId">The identifier of the owning user.</param>
-        Task<Image> CreateImage(CreateImageDto request, int userId);
-        /// <summary>
-        /// Creates a new green area for the specified user.
-        /// </summary>
-        /// <param name="treeId">The Id of the Tree, supplied by the client</param>
-        /// <param name="userId">The identifier of the owning user.</param>
-        /// returns>All for the specified tree.</returns>
-        Task<List<Image>> GetImages(int treeId,  int userId);
-        /// </summary>
-        /// <param name="treeId">The Id of the Tree, supplied by the client</param>
-        /// <param name="userId">The identifier of the owning user.</param>
-        /// returns>Return the Last Image of the Tree.</returns>
-        Task<Image?> GetLastImage(int treeId, int userId);
+        /// <returns>The metadata of the stored image (without the binary payload).</returns>
+        Task<ImageMetadataDto> CreateImage(CreateImageDto request, int userId);
 
         /// <summary>
-        /// Updates an image if the related tree belongs to the user.
+        /// Lists the images of a tree without their binary payload.
+        /// </summary>
+        /// <param name="treeId">The Id of the Tree, supplied by the client</param>
+        /// <param name="userId">The identifier of the owning user.</param>
+        /// <returns>Metadata of all images of the tree, oldest first.</returns>
+        Task<List<ImageMetadataDto>> GetImages(int treeId, int userId);
+
+        /// <summary>
+        /// Returns the metadata of the newest image of a tree.
+        /// </summary>
+        /// <param name="treeId">The Id of the Tree, supplied by the client</param>
+        /// <param name="userId">The identifier of the owning user.</param>
+        Task<ImageMetadataDto?> GetLastImage(int treeId, int userId);
+
+        /// <summary>
+        /// Loads a single image including its binary payload, if the related tree belongs to the user.
+        /// </summary>
+        Task<Image?> GetImageContentAsync(int imageId, int userId);
+
+        /// <summary>
+        /// Checks whether an image exists and belongs to the user, without loading its payload.
+        /// </summary>
+        Task<bool> ImageExistsAsync(int imageId, int userId);
+
+        /// <summary>
+        /// Replaces an image if the related tree belongs to the user. The replacement gets a new id,
+        /// because image content is cached by id on the client.
         /// </summary>
         /// <param name="imageId">The Id of the image to update</param>
         /// <param name="request">The updated image payload</param>
         /// <param name="userId">The identifier of the owning user.</param>
-        Task<Image?> UpdateImageAsync(int imageId, UpdateImageDto request, int userId);
+        Task<ImageMetadataDto?> UpdateImageAsync(int imageId, UpdateImageDto request, int userId);
 
         /// <summary>
         /// Deletes an image if the related tree belongs to the user.
