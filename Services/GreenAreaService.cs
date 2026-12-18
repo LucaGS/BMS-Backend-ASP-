@@ -64,6 +64,32 @@ namespace DotNet8.WebApi.Services
                 return false;
             }
 
+            // Bäume, Kontrollen, Bilder und Freigabelinks hängen nur über Ids an der Fläche (keine Fremdschlüssel):
+            // mit entfernen, damit nichts verwaist in Listen, Berichten oder öffentlichen Links auftaucht.
+            var treeIds = await context.Trees
+                .Where(t => t.GreenAreaId == greenArea.Id && t.UserId == userId)
+                .Select(t => t.Id)
+                .ToListAsync();
+            if (treeIds.Count > 0)
+            {
+                var inspections = await context.Inspections
+                    .Include(i => i.CrownInspection)
+                    .Include(i => i.TrunkInspection)
+                    .Include(i => i.StemBaseInspection)
+                    .Where(i => treeIds.Contains(i.TreeId) && i.UserId == userId)
+                    .ToListAsync();
+                foreach (var inspection in inspections)
+                {
+                    context.CrownInspections.Remove(inspection.CrownInspection);
+                    context.TrunkInspections.Remove(inspection.TrunkInspection);
+                    context.StemBaseInspections.Remove(inspection.StemBaseInspection);
+                }
+                context.Inspections.RemoveRange(inspections);
+                context.Images.RemoveRange(context.Images.Where(img => treeIds.Contains(img.TreeId)));
+                context.Trees.RemoveRange(context.Trees.Where(t => treeIds.Contains(t.Id)));
+            }
+            context.GreenAreaShareLinks.RemoveRange(context.GreenAreaShareLinks.Where(link => link.GreenAreaId == greenArea.Id));
+
             context.GreenAreas.Remove(greenArea);
             await context.SaveChangesAsync();
             return true;
