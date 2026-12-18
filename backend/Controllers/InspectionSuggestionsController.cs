@@ -18,6 +18,9 @@ namespace DotNet8.WebApi.Controllers
         public int? TreeId { get; set; }
 
         public List<IFormFile> Images { get; set; } = new();
+
+        /// <summary>Bereits gespeicherte Fotos dieses Baums, die mit ausgewertet werden sollen.</summary>
+        public List<int> ImageIds { get; set; } = new();
     }
 
     /// <summary>
@@ -30,26 +33,16 @@ namespace DotNet8.WebApi.Controllers
     public class InspectionSuggestionsController(
         IInspectionAiClient aiClient,
         AppDbContext context,
-        ICurrentUserService currentUserService) : ControllerBase
+        ICurrentUserService currentUserService) : AiSuggestionControllerBase(aiClient)
     {
-        public const string RateLimitPolicy = "inspection-suggestions";
-        public const int MaxImages = 4;
-        public const long MaxImageBytes = 5 * 1024 * 1024;
-        public const int MaxTranscriptLength = 8000;
-
-        private static readonly HashSet<string> AllowedContentTypes = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"
-        };
-
-        /// <summary>Zeigt dem Frontend, ob der KI-Knopf angeboten werden soll.</summary>
+        /// <summary>Zeigt dem Frontend, ob die KI-Knöpfe angeboten werden sollen.</summary>
         [HttpGet("Status")]
-        public IActionResult GetStatus() => Ok(new { available = aiClient.IsConfigured });
+        public IActionResult GetStatus() => Ok(new { available = AiClient.IsConfigured });
 
         [HttpPost("Analyze")]
         [EnableRateLimiting(RateLimitPolicy)]
-        [RequestSizeLimit(MaxImages * MaxImageBytes + 1024 * 1024)]
-        [RequestFormLimits(MultipartBodyLengthLimit = MaxImages * MaxImageBytes + 1024 * 1024)]
+        [RequestSizeLimit(MaxRequestBytes)]
+        [RequestFormLimits(MultipartBodyLengthLimit = MaxRequestBytes)]
         public async Task<IActionResult> Analyze([FromForm] InspectionSuggestionRequest request, CancellationToken cancellationToken)
         {
             if (!currentUserService.TryGetUserId(out var userId))
@@ -58,30 +51,20 @@ namespace DotNet8.WebApi.Controllers
             }
 
             var transcript = (request.Transcript ?? string.Empty).Trim();
-            var images = request.Images.Where(image => image.Length > 0).ToList();
-
-            if (transcript.Length == 0 && images.Count == 0)
+            var uploads = NonEmpty(request.Images);
+            var imageIds = request.ImageIds.Distinct().ToList();
+            if (imageIds.Count > 0 && request.TreeId == null)
             {
-                return Problem(StatusCodes.Status400BadRequest, "Bitte ein Foto aufnehmen oder einen Befund diktieren.");
+                return Detail(StatusCodes.Status400BadRequest, "Gespeicherte Fotos nur zusammen mit dem Baum.");
             }
-            if (transcript.Length > MaxTranscriptLength)
+            var invalid = ValidateInput(transcript, uploads, imageIds.Count);
+            if (invalid != null)
             {
-                return Problem(StatusCodes.Status400BadRequest, "Das Diktat ist zu lang.");
-            }
-            if (images.Count > MaxImages)
-            {
-                return Problem(StatusCodes.Status400BadRequest, $"Höchstens {MaxImages} Fotos pro Auswertung.");
-            }
-            if (images.Any(image => !AllowedContentTypes.Contains(image.ContentType ?? string.Empty)))
-            {
-                return Problem(StatusCodes.Status415UnsupportedMediaType, "Bitte nur Fotos (JPEG, PNG, WebP oder HEIC) verwenden.");
-            }
-            if (images.Any(image => image.Length > MaxImageBytes))
-            {
-                return Problem(StatusCodes.Status413PayloadTooLarge, "Ein Foto ist zu groß.");
+                return invalid;
             }
 
             var treeContext = string.Empty;
+            var storedImages = new List<InspectionAiImage>();
             if (request.TreeId is int treeId)
             {
                 var tree = await context.Trees.AsNoTracking()
@@ -91,29 +74,26 @@ namespace DotNet8.WebApi.Controllers
                     return NotFound();
                 }
                 treeContext = DescribeTree(tree);
-            }
 
-            var streams = images.Select(image => image.OpenReadStream()).ToList();
-            try
-            {
-                var aiImages = images
-                    .Select((image, index) => new InspectionAiImage(streams[index], image.ContentType!, image.FileName))
-                    .ToList();
-                var result = await aiClient.AnalyzeAsync(transcript, aiImages, treeContext, cancellationToken);
-                return new ContentResult
+                if (imageIds.Count > 0)
                 {
-                    StatusCode = result.StatusCode,
-                    Content = result.JsonBody,
-                    ContentType = "application/json; charset=utf-8"
-                };
-            }
-            finally
-            {
-                foreach (var stream in streams)
-                {
-                    await stream.DisposeAsync();
+                    // Nur Fotos genau dieses (eigenen) Baums.
+                    var images = await context.Images.AsNoTracking()
+                        .Where(img => img.TreeId == treeId && imageIds.Contains(img.Id))
+                        .ToListAsync(cancellationToken);
+                    if (images.Count != imageIds.Count)
+                    {
+                        return NotFound();
+                    }
+                    storedImages.AddRange(images.Select(img => new InspectionAiImage(
+                        new MemoryStream(img.Data, writable: false),
+                        string.IsNullOrWhiteSpace(img.ContentType) ? "image/jpeg" : img.ContentType,
+                        string.IsNullOrWhiteSpace(img.FileName) ? $"foto-{img.Id}.jpg" : img.FileName)));
                 }
             }
+
+            var fields = new Dictionary<string, string> { ["transcript"] = transcript, ["treeContext"] = treeContext };
+            return await ForwardAsync(IInspectionAiClient.InspectionPath, fields, uploads, storedImages, cancellationToken);
         }
 
         /// <summary>Kurzbeschreibung des Baums für die KI, z. B. "Stieleiche, Höhe 18 m, Stammdurchmesser 60 cm".</summary>
@@ -131,8 +111,5 @@ namespace DotNet8.WebApi.Controllers
             if (!string.IsNullOrWhiteSpace(tree.CrownShape)) parts.Add($"Kronenform {tree.CrownShape.Trim()}");
             return string.Join(", ", parts);
         }
-
-        private ObjectResult Problem(int statusCode, string detail) =>
-            StatusCode(statusCode, new { detail });
     }
 }

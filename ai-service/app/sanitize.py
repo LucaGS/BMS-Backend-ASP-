@@ -1,7 +1,7 @@
 """Bereinigt die Rohantwort der KI, damit nur gültige Werte im Kontrollformular landen."""
 
 from .catalog import DEVELOPMENTAL_STAGES, FINDINGS_BY_AREA, MEASURE_DEADLINES, VITALITY_OPTIONS
-from .models import AreaSuggestion, Finding, InspectionSuggestion, RawSuggestion
+from .models import AreaSuggestion, Finding, InspectionSuggestion, RawSuggestion, RawTreeSuggestion, TreeSuggestion
 
 _AREA_FIELD = {"crown": "crownInspection", "trunk": "trunkInspection", "stemBase": "stemBaseInspection"}
 MAX_INTERVAL_MONTHS = 60
@@ -60,3 +60,36 @@ def sanitize(raw: RawSuggestion) -> tuple[InspectionSuggestion, list[str]]:
         **{_AREA_FIELD[area]: value for area, value in areas.items()},
     )
     return suggestion, discarded
+
+
+# --- Neuer Baum ---------------------------------------------------------------------------------
+
+TRAFFIC_SAFETY_OPTIONS = ("Keine", "Höher", "Niedriger")
+MAX_TREE_HEIGHT_M = 120
+MAX_CROWN_DIAMETER_M = 60
+MAX_TRUNK_DIAMETER_CM = 1000
+MAX_TRUNKS = 20
+
+
+def _bounded(value: float, upper: float) -> float | None:
+    return round(value, 1) if 0 < value <= upper else None
+
+
+def sanitize_tree(raw: RawTreeSuggestion) -> TreeSuggestion:
+    species = raw.species.strip()
+    trunks = raw.numberOfTrunks if 0 < raw.numberOfTrunks <= MAX_TRUNKS else None
+    diameters = [round(d, 1) for d in raw.trunkDiametersCm if 0 < d <= MAX_TRUNK_DIAMETER_CM][:3]
+    height = _bounded(raw.treeSizeMeters, MAX_TREE_HEIGHT_M)
+    crown = _bounded(raw.crownDiameterMeters, MAX_CROWN_DIAMETER_M)
+    return TreeSuggestion(
+        species=species or None,
+        speciesCertainty=raw.speciesCertainty if species else "unklar",
+        number=raw.number if raw.number > 0 else None,
+        treeSizeMeters=height,
+        treeSizeEstimated=raw.treeSizeEstimated and height is not None,
+        crownDiameterMeters=crown,
+        crownDiameterEstimated=raw.crownDiameterEstimated and crown is not None,
+        numberOfTrunks=trunks,
+        trunkDiametersCm=diameters,
+        trafficSafetyExpectation=raw.trafficSafetyExpectation if raw.trafficSafetyExpectation in TRAFFIC_SAFETY_OPTIONS else None,
+    )

@@ -147,7 +147,7 @@ builder.Services.AddRateLimiter(options =>
     });
 
     // KI-Vorschläge: schont das kostenlose Gemini-Kontingent (pro Nutzer).
-    options.AddPolicy(InspectionSuggestionsController.RateLimitPolicy, context =>
+    options.AddPolicy(AiSuggestionControllerBase.RateLimitPolicy, context =>
     {
         var userKey = context.User.TryGetUserId(out var userId)
             ? $"user-{userId}"
