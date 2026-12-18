@@ -101,7 +101,11 @@ curl -F transcript="Totholz in der Krone, Pilz am Stammfuß" -F images=@baum.jpg
    `http://<dienstname>.railway.internal:8000` (Port als Variable `PORT=8000` festlegen).
 5. Variablen setzen: `GEMINI_API_KEY`, `AI_SERVICE_TOKEN` (z. B. `openssl rand -hex 32`),
    `PORT=8000`. Dasselbe Token bekommt das Backend.
-6. Healthcheck: `/health`.
+6. Kein Healthcheck-Pfad setzen: mit App-Sleeping schlug der Railway-Healthcheck fehl, obwohl der Dienst lief.
+
+Eingerichtet ist das bereits: Dienst `ai-service` im Railway-Projekt BMS (Production und Demo), Region
+europe-west4, App-Sleeping an. Das Backend hat `AI_SERVICE_URL` und `AI_SERVICE_TOKEN` als Referenz auf
+diesen Dienst. Fehlt nur noch `GEMINI_API_KEY` beim Dienst `ai-service`.
 
 ## Befundkatalog pflegen
 
