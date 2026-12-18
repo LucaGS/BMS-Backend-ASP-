@@ -1,43 +1,23 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { API_BASE_URL } from '@/shared/config/appConfig';
+import { authFetch } from '@/shared/lib/auth';
 import { translate as t } from '@/shared/i18n';
-import { getSettings } from '@/shared/settings/settingsStore';
 import {
   AiRequestError,
+  asRecord,
   countFindings,
-  downscaleImage,
   fetchAiAvailable,
   requestAiSuggestion,
   type AiAnalyzeResponse,
 } from './aiSuggestion';
+import { clearAiHandoff, loadAiHandoff } from './aiHandoff';
+import AiCaptureControls from './AiCaptureControls';
+import StoredPhotoPicker, { type StoredPhoto } from './StoredPhotoPicker';
+import { useAiCapture } from './useAiCapture';
 
 const MAX_PHOTOS = 4;
-
-type Photo = { id: string; blob: Blob; previewUrl: string };
-
-type SpeechResultEvent = {
-  resultIndex: number;
-  results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
-};
-type SpeechErrorEvent = { error?: string };
-
-type SpeechRecognitionLike = {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((event: SpeechResultEvent) => void) | null;
-  onerror: ((event: SpeechErrorEvent) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-};
-
-const getSpeechRecognition = (): (new () => SpeechRecognitionLike) | null => {
-  if (typeof window === 'undefined') {
-    return null;
-  }
-  const w = window as unknown as Record<string, (new () => SpeechRecognitionLike) | undefined>;
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-};
+/** So viele gespeicherte Fotos werden zur Auswahl angeboten (die neuesten). */
+const MAX_STORED_SHOWN = 8;
 
 type AiAssistPanelProps = {
   treeId: number;
@@ -49,21 +29,41 @@ type AiAssistPanelProps = {
 const sourceLabel = (source: string) =>
   source === 'foto' ? t('Foto') : source === 'sprache' ? t('Diktat') : t('Foto und Diktat');
 
+const loadStoredPhotos = async (treeId: number): Promise<StoredPhoto[]> => {
+  try {
+    const response = await authFetch(`${API_BASE_URL}/api/Images/GetImages/${treeId}`);
+    if (!response.ok) {
+      return [];
+    }
+    const data: unknown = await response.json();
+    if (!Array.isArray(data)) {
+      return [];
+    }
+    return data
+      .map(asRecord)
+      .filter((item) => typeof item.id === 'number' && typeof item.contentUrl === 'string')
+      .map((item) => ({
+        id: item.id as number,
+        contentUrl: item.contentUrl as string,
+        fileName: typeof item.fileName === 'string' ? item.fileName : '',
+      }))
+      .sort((a, b) => b.id - a.id)
+      .slice(0, MAX_STORED_SHOWN);
+  } catch {
+    return [];
+  }
+};
+
 const AiAssistPanel: React.FC<AiAssistPanelProps> = ({ treeId, disabled = false, onApply }) => {
   const [available, setAvailable] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [photos, setPhotos] = useState<Photo[]>([]);
-  const [transcript, setTranscript] = useState('');
-  const [interim, setInterim] = useState('');
-  const [listening, setListening] = useState(false);
+  const [storedPhotos, setStoredPhotos] = useState<StoredPhoto[]>([]);
+  const [selectedStoredIds, setSelectedStoredIds] = useState<number[]>([]);
   const [analyzing, setAnalyzing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AiAnalyzeResponse | null>(null);
   const [appliedMessage, setAppliedMessage] = useState<string | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const photosRef = useRef<Photo[]>([]);
-  const SpeechRecognitionCtor = getSpeechRecognition();
+  const capture = useAiCapture(MAX_PHOTOS - selectedStoredIds.length);
+  const { photos, error, setError } = capture;
 
   useEffect(() => {
     let active = true;
@@ -78,113 +78,54 @@ const AiAssistPanel: React.FC<AiAssistPanelProps> = ({ treeId, disabled = false,
   }, []);
 
   useEffect(() => {
-    photosRef.current = photos;
-  }, [photos]);
-
-  useEffect(
-    () => () => {
-      recognitionRef.current?.stop();
-      photosRef.current.forEach((photo) => URL.revokeObjectURL(photo.previewUrl));
-    },
-    [],
-  );
+    if (!available) {
+      return;
+    }
+    let active = true;
+    void loadStoredPhotos(treeId).then((loaded) => {
+      if (!active) {
+        return;
+      }
+      setStoredPhotos(loaded);
+      // Fotos vom Anlegen des Baums: gleich ausgewählt und Bereich aufgeklappt.
+      const handoff = loadAiHandoff(treeId).filter((id) => loaded.some((photo) => photo.id === id));
+      if (handoff.length > 0) {
+        setSelectedStoredIds(handoff.slice(0, MAX_PHOTOS));
+        setExpanded(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [available, treeId]);
 
   if (!available) {
     return null;
   }
 
-  const addPhotos = async (files: FileList | null) => {
-    if (!files || files.length === 0) {
-      return;
-    }
-    setError(null);
-    const free = MAX_PHOTOS - photos.length;
-    const selected = Array.from(files).slice(0, Math.max(0, free));
-    if (files.length > free) {
-      setError(t('Höchstens {count} Fotos pro Auswertung.', { count: MAX_PHOTOS }));
-    }
-    const prepared = await Promise.all(
-      selected.map(async (file) => {
-        const blob = await downscaleImage(file);
-        return { id: `${Date.now()}-${Math.random()}`, blob, previewUrl: URL.createObjectURL(blob) };
-      }),
-    );
-    setPhotos((prev) => [...prev, ...prepared].slice(0, MAX_PHOTOS));
-  };
+  const toggleStored = (id: number) =>
+    setSelectedStoredIds((prev) => (prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id]));
 
-  const removePhoto = (id: string) => {
-    setPhotos((prev) => {
-      const photo = prev.find((p) => p.id === id);
-      if (photo) {
-        URL.revokeObjectURL(photo.previewUrl);
-      }
-      return prev.filter((p) => p.id !== id);
-    });
-  };
-
-  const stopListening = () => {
-    recognitionRef.current?.stop();
-  };
-
-  const startListening = () => {
-    if (!SpeechRecognitionCtor) {
-      return;
-    }
-    setError(null);
-    const recognition = new SpeechRecognitionCtor();
-    recognition.lang = getSettings().language === 'en' ? 'en-GB' : 'de-DE';
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.onresult = (event) => {
-      let finalText = '';
-      let interimText = '';
-      for (let i = event.resultIndex; i < event.results.length; i += 1) {
-        const piece = event.results[i];
-        if (piece.isFinal) {
-          finalText += piece[0].transcript;
-        } else {
-          interimText += piece[0].transcript;
-        }
-      }
-      if (finalText.trim()) {
-        setTranscript((prev) => `${prev.trim()} ${finalText.trim()}`.trim());
-      }
-      setInterim(interimText);
-    };
-    recognition.onerror = (event) => {
-      if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
-        setError(t('Mikrofon ist nicht freigegeben. Bitte in den Browser-Einstellungen erlauben.'));
-      } else if (event?.error && event.error !== 'no-speech' && event.error !== 'aborted') {
-        setError(t('Die Spracheingabe hat nicht geklappt. Bitte erneut versuchen oder tippen.'));
-      }
-    };
-    recognition.onend = () => {
-      setListening(false);
-      setInterim('');
-      recognitionRef.current = null;
-    };
-    recognitionRef.current = recognition;
-    try {
-      recognition.start();
-      setListening(true);
-    } catch {
-      setError(t('Die Spracheingabe hat nicht geklappt. Bitte erneut versuchen oder tippen.'));
-    }
-  };
+  const photoCount = photos.length + selectedStoredIds.length;
 
   const analyze = async () => {
-    stopListening();
+    capture.stopListening();
     setError(null);
     setResult(null);
     setAppliedMessage(null);
-    const text = `${transcript} ${interim}`.trim();
-    if (!text && photos.length === 0) {
+    const text = capture.fullText();
+    if (!text && photoCount === 0) {
       setError(t('Bitte ein Foto aufnehmen oder einen Befund diktieren.'));
       return;
     }
     setAnalyzing(true);
     try {
-      const response = await requestAiSuggestion({ treeId, transcript: text, images: photos.map((p) => p.blob) });
+      const response = await requestAiSuggestion({
+        treeId,
+        transcript: text,
+        images: photos.map((p) => p.blob),
+        imageIds: selectedStoredIds,
+      });
       setResult(response);
     } catch (requestError) {
       setError(
@@ -200,6 +141,7 @@ const AiAssistPanel: React.FC<AiAssistPanelProps> = ({ treeId, disabled = false,
       return;
     }
     const message = await onApply(result);
+    clearAiHandoff(treeId);
     setAppliedMessage(message);
     setResult(null);
   };
@@ -236,85 +178,28 @@ const AiAssistPanel: React.FC<AiAssistPanelProps> = ({ treeId, disabled = false,
 
         {expanded && (
           <div className="ai-assist__body">
-            <div className="d-flex flex-wrap gap-2">
-              <button
-                type="button"
-                className="btn btn-outline-primary"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={disabled || analyzing || photos.length >= MAX_PHOTOS}
-              >
-                {photos.length === 0 ? t('Foto aufnehmen') : t('Weiteres Foto')}
-              </button>
-              {SpeechRecognitionCtor && (
-                <button
-                  type="button"
-                  className={`btn ${listening ? 'btn-danger' : 'btn-outline-primary'}`}
-                  onClick={listening ? stopListening : startListening}
-                  disabled={disabled || analyzing}
-                  aria-pressed={listening}
-                >
-                  {listening ? t('Diktat beenden') : t('Befund diktieren')}
-                </button>
-              )}
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                multiple
-                hidden
-                data-testid="ai-photo-input"
-                onChange={(event) => {
-                  void addPhotos(event.target.files);
-                  event.target.value = '';
-                }}
-              />
-            </div>
-
-            {photos.length > 0 && (
-              <div className="ai-assist__photos">
-                {photos.map((photo, index) => (
-                  <div key={photo.id} className="ai-assist__photo">
-                    <img src={photo.previewUrl} alt={t('Foto {number}', { number: index + 1 })} />
-                    <button
-                      type="button"
-                      className="ai-assist__photo-remove"
-                      onClick={() => removePhoto(photo.id)}
-                      aria-label={t('Foto {number} entfernen', { number: index + 1 })}
-                      disabled={analyzing}
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <label htmlFor="aiTranscript" className="form-label small mt-3 mb-1">
-              {t('Befund (diktiert oder getippt)')}
-            </label>
-            <textarea
-              id="aiTranscript"
-              className="form-control"
-              rows={4}
-              value={listening && interim ? `${transcript} ${interim}`.trim() : transcript}
-              onChange={(event) => setTranscript(event.target.value)}
-              readOnly={listening}
+            <AiCaptureControls
+              capture={capture}
               disabled={disabled || analyzing}
+              textareaId="aiTranscript"
+              label={t('Befund (diktiert oder getippt)')}
               placeholder={t('z. B. Totholz in der Krone bis 5 cm, Pilz am Stammfuß, Vitalität 2')}
-            />
-            {listening && <div className="small text-danger mt-1">{t('Hört zu … Befunde jetzt einsprechen.')}</div>}
-            {!SpeechRecognitionCtor && (
-              <div className="small text-muted mt-1">
-                {t('Dieser Browser kann nicht diktieren. Nutzen Sie das Mikrofon der Tastatur oder tippen Sie den Befund.')}
-              </div>
-            )}
+              dictateLabel={t('Befund diktieren')}
+            >
+              <StoredPhotoPicker
+                photos={storedPhotos}
+                selectedIds={selectedStoredIds}
+                canSelectMore={photoCount < MAX_PHOTOS}
+                disabled={disabled || analyzing}
+                onToggle={toggleStored}
+              />
+            </AiCaptureControls>
 
             <button
               type="button"
               className="btn btn-primary w-100 mt-3"
               onClick={() => void analyze()}
-              disabled={disabled || analyzing || (photos.length === 0 && !transcript.trim() && !interim.trim())}
+              disabled={disabled || analyzing || (photoCount === 0 && !capture.fullText())}
             >
               {analyzing ? t('KI wertet aus …') : t('Auswerten')}
             </button>

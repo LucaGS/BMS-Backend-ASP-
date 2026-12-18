@@ -13,6 +13,22 @@ const fetchMock = vi.spyOn(global, 'fetch');
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+type ApiOptions = { lastTree?: unknown; created?: unknown };
+
+/** Antwortet nach URL, damit die Reihenfolge der Anfragen egal ist (die KI fragt ihren Status ab). */
+const mockApi = ({ lastTree = null, created = null }: ApiOptions = {}) =>
+  fetchMock.mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.endsWith('/api/Trees/GetLastCreatedTree')) {
+      return lastTree ? jsonResponse(lastTree) : new Response('null', { status: 404 });
+    }
+    if (url.endsWith('/api/Trees/Create')) return jsonResponse(created);
+    if (url.endsWith('/api/InspectionSuggestions/Status')) return jsonResponse({ available: false });
+    return jsonResponse(null, 404);
+  });
+
+const callsTo = (path: string) => fetchMock.mock.calls.filter(([url]) => String(url).endsWith(path));
+
 const fillStepOne = async (number: string) => {
   await userEvent.type(screen.getByLabelText(/^art$/i), 'Ahorn');
   fireEvent.change(screen.getByLabelText(/^nummer$/i), { target: { value: number } });
@@ -47,7 +63,7 @@ describe('TreeForm', () => {
   });
 
   it('suggests the next tree number and does not copy the coordinates of the last tree', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse({ id: 3, greenAreaId: 1, number: 41, species: 'Linde', latitude: 50, longitude: 9 }));
+    mockApi({ lastTree: { id: 3, greenAreaId: 1, number: 41, species: 'Linde', latitude: 50, longitude: 9 } });
 
     render(<TreeForm greenAreaId={1} onTreeCreated={vi.fn()} />);
 
@@ -57,7 +73,7 @@ describe('TreeForm', () => {
   });
 
   it('takes the current GPS position', async () => {
-    fetchMock.mockResolvedValueOnce(new Response('null', { status: 404 }));
+    mockApi();
     const getCurrentPosition = vi.fn((success: PositionCallback) =>
       success({ coords: { latitude: 49.123456789, longitude: 8.987654321, accuracy: 6.4 } } as GeolocationPosition),
     );
@@ -87,7 +103,7 @@ describe('TreeForm', () => {
       trunkDiameter3: 0,
       trafficSafetyExpectation: 'Höher',
     };
-    fetchMock.mockResolvedValueOnce(new Response('null', { status: 404 })).mockResolvedValueOnce(jsonResponse(createdTree));
+    mockApi({ created: createdTree });
 
     const onTreeCreated = vi.fn();
     render(<TreeForm greenAreaId={1} onTreeCreated={onTreeCreated} defaultCenter={[0, 0]} />);
@@ -97,9 +113,8 @@ describe('TreeForm', () => {
     fireEvent.change(screen.getByLabelText(/stammdurchmesser 1/i), { target: { value: '12.5' } });
     await submit();
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    const [url, requestInit] = fetchMock.mock.calls[1];
-    expect(String(url)).toContain('/api/Trees/Create');
+    await waitFor(() => expect(callsTo('/api/Trees/Create')).toHaveLength(1));
+    const [, requestInit] = callsTo('/api/Trees/Create')[0];
     const body = JSON.parse((requestInit as RequestInit).body as string);
     expect(body).toEqual(
       expect.objectContaining({ number: 15, trunkDiameter1: 12.5, trunkDiameter2: 0, trafficSafetyExpectation: 'Höher' }),
@@ -108,7 +123,7 @@ describe('TreeForm', () => {
   });
 
   it('requires at least one trunk diameter greater than zero', async () => {
-    fetchMock.mockResolvedValueOnce(new Response('null', { status: 404 }));
+    mockApi();
 
     render(<TreeForm greenAreaId={1} onTreeCreated={vi.fn()} />);
 
@@ -117,6 +132,6 @@ describe('TreeForm', () => {
     await submit();
 
     expect((await screen.findAllByRole('alert'))[0]).toHaveTextContent(/mindestens einen stammdurchmesser/i);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(callsTo('/api/Trees/Create')).toHaveLength(0);
   });
 });

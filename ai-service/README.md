@@ -58,6 +58,39 @@ Antwort (gekürzt):
 }
 ```
 
+### `POST /analyze-tree` (multipart/form-data)
+
+Vorschlag für das Formular „Baum anlegen“. Gleiche Grenzen für Fotos und Token wie `/analyze`.
+
+| Feld | Pflicht | Inhalt |
+|---|---|---|
+| `transcript` | eins von beiden | Diktierte Beschreibung, z. B. „Nummer 12, Stieleiche, Umfang 1,20 m, am Gehweg“ |
+| `images` | eins von beiden | 1 bis 4 Fotos |
+| `areaContext` | nein | Name der Grünfläche |
+
+Diktierte Werte haben Vorrang. Höhe und Kronendurchmesser darf die KI vom Foto schätzen
+(`treeSizeEstimated`, `crownDiameterEstimated`), Stammdurchmesser nur aus dem Diktat
+(Umfang wird durch 3,14 geteilt). Nicht beurteilte Werte sind `null`.
+
+```json
+{
+  "model": "gemini-flash-latest",
+  "suggestion": {
+    "species": "Stieleiche (Quercus robur)",
+    "speciesCertainty": "diktiert",
+    "number": 12,
+    "treeSizeMeters": 18.0,
+    "treeSizeEstimated": true,
+    "crownDiameterMeters": null,
+    "crownDiameterEstimated": false,
+    "numberOfTrunks": 1,
+    "trunkDiametersCm": [38.2],
+    "trafficSafetyExpectation": "Höher"
+  },
+  "hints": ["Höhe vom Foto geschätzt."]
+}
+```
+
 - `findings[].key` sind genau die bool-Felder aus `CrownInspection`, `TrunkInspection` und
   `StemBaseInspection` (camelCase). `description` gehört ins passende `...Description`-Feld.
 - `null` heißt: die KI hat das nicht beurteilt, das Formularfeld bleibt wie es ist.
