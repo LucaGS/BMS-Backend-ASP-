@@ -58,6 +58,7 @@ namespace DotNet8.WebApi.Dtos
         public string Vitality { get; set; } = string.Empty;
         public string DevelopmentalStage { get; set; } = string.Empty;
         public string Description { get; set; } = string.Empty;
+        public string MeasureDeadline { get; set; } = string.Empty;
         public int NewInspectionIntervall { get; set; }
         public List<PublicMeasureDto> Measures { get; set; } = new();
         public List<PublicFindingDto> Findings { get; set; } = new();

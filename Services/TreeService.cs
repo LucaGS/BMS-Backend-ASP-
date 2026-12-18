@@ -94,6 +94,23 @@ namespace DotNet8.WebApi.Services
                 return false;
             }
 
+            // Kontrollen und Bilder hängen nur über die TreeId am Baum (keine Fremdschlüssel):
+            // beim Löschen mit entfernen, damit keine verwaisten Einträge in Listen und Berichten auftauchen.
+            var inspections = await context.Inspections
+                .Include(i => i.CrownInspection)
+                .Include(i => i.TrunkInspection)
+                .Include(i => i.StemBaseInspection)
+                .Where(i => i.TreeId == tree.Id && i.UserId == userId)
+                .ToListAsync();
+            foreach (var inspection in inspections)
+            {
+                context.CrownInspections.Remove(inspection.CrownInspection);
+                context.TrunkInspections.Remove(inspection.TrunkInspection);
+                context.StemBaseInspections.Remove(inspection.StemBaseInspection);
+            }
+            context.Inspections.RemoveRange(inspections);
+            context.Images.RemoveRange(context.Images.Where(img => img.TreeId == tree.Id));
+
             context.Trees.Remove(tree);
             await context.SaveChangesAsync();
             return true;

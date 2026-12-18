@@ -93,13 +93,20 @@ namespace DotNet8.WebApi.Controllers
                 return Unauthorized("User ID not found in token.");
             }
 
-            var deleted = await inspectionService.DeleteInspectionAsync(inspectionId, userId);
-            if (!deleted)
+            try
             {
-                return NotFound();
-            }
+                var deleted = await inspectionService.DeleteInspectionAsync(inspectionId, userId);
+                if (!deleted)
+                {
+                    return NotFound();
+                }
 
-            return NoContent();
+                return NoContent();
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(ex.Message);
+            }
         }
     }
 }
