@@ -27,6 +27,8 @@ import { authFetch } from '@/shared/lib/auth';
 import { translate as t } from '@/shared/i18n';
 import { formatDateDisplay } from '@/shared/lib/dateFormatting';
 import { calculateNextInspectionDate } from '@/features/inspections/utils/nextInspectionDate';
+import AiAssistPanel from '@/features/inspections/ai/AiAssistPanel';
+import { applySuggestion, countFindings, matchMeasures, type AiAnalyzeResponse } from '@/features/inspections/ai/aiSuggestion';
 
 export type CreatedInspectionInfo = {
   inspectionId?: number;
@@ -438,6 +440,50 @@ const InspectionForm: React.FC<InspectionFormProps> = ({ treeId, editInspection,
     }
   };
 
+  /**
+   * Übernimmt einen KI-Vorschlag: Befunde und Texte kommen dazu, nichts wird gelöscht.
+   * Vorgeschlagene Standardmaßnahmen, die im Katalog fehlen, werden angelegt und angehakt.
+   */
+  const applyAiResult = async ({ suggestion }: AiAnalyzeResponse): Promise<string> => {
+    const next = applySuggestion(
+      form,
+      { crown: crownInspection, trunk: trunkInspection, stemBase: stemBaseInspection },
+      suggestion,
+    );
+    setForm(next.form);
+    setCrownInspection(next.sections.crown);
+    setTrunkInspection(next.sections.trunk);
+    setStemBaseInspection(next.sections.stemBase);
+    setOpenSections({
+      crown: openSections.crown || suggestion.crownInspection.findings.length > 0,
+      trunk: openSections.trunk || suggestion.trunkInspection.findings.length > 0,
+      stemBase: openSections.stemBase || suggestion.stemBaseInspection.findings.length > 0,
+    });
+
+    const { matchedIds, missing } = matchMeasures(suggestion.suggestedMeasures, measures, t);
+    if (matchedIds.length > 0) {
+      setSelectedMeasureIds((prev) => Array.from(new Set([...prev, ...matchedIds])));
+    }
+    const standardNames = new Set<string>(STANDARD_MEASURES.map((name) => name.toLocaleLowerCase()));
+    const notCreated: string[] = [];
+    for (const name of missing) {
+      if (standardNames.has(name.trim().toLocaleLowerCase())) {
+        await createMeasure(t(name));
+      } else {
+        notCreated.push(name);
+      }
+    }
+
+    const parts = [
+      t('{count} Befunde übernommen.', { count: countFindings(suggestion) }),
+      t('Bitte in Schritt 2 und 3 prüfen.'),
+    ];
+    if (notCreated.length > 0) {
+      parts.push(t('Nicht im Maßnahmenkatalog: {names}.', { names: notCreated.join(', ') }));
+    }
+    return parts.join(' ');
+  };
+
   const criticalFindings = useMemo(
     () => [
       ...criticalLabels(crownInspection, crownCheckboxes, CRITICAL_FINDINGS.crown),
@@ -682,6 +728,7 @@ const InspectionForm: React.FC<InspectionFormProps> = ({ treeId, editInspection,
       <div className="row g-3">
         {currentStep === 1 && (
           <>
+            <AiAssistPanel treeId={treeId} disabled={isSubmitting} onApply={applyAiResult} />
             {!isEditing && (
               <div className="col-12" data-tour="inspection-template">
                 <label htmlFor="inspectionTemplate" className="form-label">
