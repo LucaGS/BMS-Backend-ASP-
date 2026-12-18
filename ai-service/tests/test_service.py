@@ -227,3 +227,61 @@ def test_gemini_request_contains_photo_prompt_and_schema(monkeypatch):
     assert "Totholz" in captured["contents"][-1] and "Linde" in captured["contents"][-1]
     assert captured["config"].response_schema is RawSuggestion
     assert "fungalFruitingBody" in captured["config"].system_instruction
+
+
+def test_uses_v1beta_where_model_aliases_exist():
+    analyzer = GeminiAnalyzer(api_key="test-key")
+    assert analyzer._client._api_client._http_options.api_version == "v1beta"
+
+
+def test_pick_flash_model_prefers_newest_stable_general_flash():
+    from app.gemini import pick_flash_model
+
+    models = [
+        ("models/gemini-2.5-flash", ["generateContent"]),
+        ("models/gemini-3.6-flash", ["generateContent", "countTokens"]),
+        ("models/gemini-3.7-flash-preview", ["generateContent"]),
+        ("models/gemini-3.6-flash-lite", ["generateContent"]),
+        ("models/gemini-3.6-flash-tts", ["generateContent"]),
+        ("models/gemini-flash-latest", ["generateContent"]),
+        ("models/text-embedding-004", ["embedContent"]),
+    ]
+    assert pick_flash_model(models) == "gemini-3.6-flash"
+    assert pick_flash_model([("models/gemini-3.7-flash-preview", ["generateContent"])]) == "gemini-3.7-flash-preview"
+    assert pick_flash_model([("models/text-embedding-004", ["embedContent"])]) is None
+
+
+def test_unknown_model_falls_back_to_an_available_flash_model(monkeypatch):
+    from google.genai import errors
+
+    from app.gemini import ImageInput
+
+    analyzer = GeminiAnalyzer(api_key="test-key", model="gemini-flash-latest")
+    used_models = []
+    expected = raw(description="ok")
+
+    async def fake_generate_content(*, model, contents, config):
+        used_models.append(model)
+        if model == "gemini-flash-latest":
+            raise errors.ClientError(404, {"error": {"code": 404, "message": "not found", "status": "NOT_FOUND"}})
+        return SimpleNamespace(parsed=expected, text=None)
+
+    class Pager:
+        def __init__(self):
+            self.items = [SimpleNamespace(name="models/gemini-3.6-flash", supported_actions=["generateContent"])]
+
+        def __aiter__(self):
+            async def gen():
+                for item in self.items:
+                    yield item
+            return gen()
+
+    async def fake_list(**_):
+        return Pager()
+
+    monkeypatch.setattr(analyzer._client.aio.models, "generate_content", fake_generate_content)
+    monkeypatch.setattr(analyzer._client.aio.models, "list", fake_list)
+
+    assert asyncio.run(analyzer.analyze("Totholz", [ImageInput(JPEG, "image/jpeg")], "")) == expected
+    assert used_models == ["gemini-flash-latest", "gemini-3.6-flash"]
+    assert analyzer.model == "gemini-3.6-flash"
