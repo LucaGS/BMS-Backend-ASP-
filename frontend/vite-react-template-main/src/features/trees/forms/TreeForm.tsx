@@ -4,6 +4,10 @@ import { mapTreeFromApi, mapTreeToApiPayload, type Tree } from '@/entities/tree'
 import TreeLocationPicker from '@/features/trees/components/TreeLocationPicker';
 import { authFetch } from '@/shared/lib/auth';
 import { translate as t } from '@/shared/i18n';
+import TreeAiPanel from '@/features/trees/ai/TreeAiPanel';
+import { applyTreeSuggestion, uploadTreePhotos, type TreeAiResponse } from '@/features/trees/ai/treeAiSuggestion';
+import { useAiCapture } from '@/features/inspections/ai/useAiCapture';
+import { saveAiHandoff } from '@/features/inspections/ai/aiHandoff';
 
 type TreeFormProps = {
   greenAreaId: number;
@@ -53,6 +57,22 @@ const TreeForm: React.FC<TreeFormProps> = ({ greenAreaId, defaultCenter, onTreeC
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3>(1);
   const [gpsState, setGpsState] = useState<'idle' | 'locating' | 'done' | 'error'>('idle');
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
+  const aiCapture = useAiCapture(4);
+  const [saveAiPhotos, setSaveAiPhotos] = useState(true);
+  const [isSavingPhotos, setIsSavingPhotos] = useState(false);
+  const [aiApplied, setAiApplied] = useState(false);
+
+  const applyAiResult = (result: TreeAiResponse) => {
+    setDraftTree((current) => applyTreeSuggestion(current, result.suggestion));
+    if (result.suggestion.trafficSafetyExpectation) {
+      setTrafficSafetyError(null);
+    }
+    if (result.suggestion.trunkDiametersCm.length > 0) {
+      setDiameterError(null);
+    }
+    setShowStepOneErrors(false);
+    setAiApplied(true);
+  };
 
   const applyCurrentPosition = () => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -339,6 +359,18 @@ const TreeForm: React.FC<TreeFormProps> = ({ greenAreaId, defaultCenter, onTreeC
       } catch {
         createdTree = undefined;
       }
+      // Fotos aus der KI-Erfassung gleich als Baumfotos speichern und für die erste Kontrolle vormerken.
+      if (saveAiPhotos && createdTree?.id && aiCapture.photos.length > 0) {
+        setIsSavingPhotos(true);
+        const { ids } = await uploadTreePhotos(
+          createdTree.id,
+          aiCapture.photos.map((photo) => photo.blob),
+        );
+        saveAiHandoff(createdTree.id, ids);
+        setIsSavingPhotos(false);
+      }
+      aiCapture.reset();
+      setAiApplied(false);
       onTreeCreated(createdTree);
       setDraftTree({
         greenAreaId,
@@ -365,6 +397,7 @@ const TreeForm: React.FC<TreeFormProps> = ({ greenAreaId, defaultCenter, onTreeC
       setCurrentStep(1);
     } finally {
       setIsSubmitting(false);
+      setIsSavingPhotos(false);
     }
   };
 
@@ -416,7 +449,7 @@ const TreeForm: React.FC<TreeFormProps> = ({ greenAreaId, defaultCenter, onTreeC
       {lastTreePrefillError ? (
         <div className="text-danger small mb-2">{lastTreePrefillError}</div>
       ) : null}
-      {lastTreePrefilled && !lastTreePrefillError ? (
+      {lastTreePrefilled && !lastTreePrefillError && !aiApplied ? (
         <div className="text-success small mb-2">{t('Nummer und Art wurden vom zuletzt angelegten Baum vorgeschlagen.')}</div>
       ) : null}
       {submitError ? (
@@ -434,6 +467,14 @@ const TreeForm: React.FC<TreeFormProps> = ({ greenAreaId, defaultCenter, onTreeC
 
       {currentStep === 1 && (
       <>
+      <TreeAiPanel
+        greenAreaId={greenAreaId}
+        capture={aiCapture}
+        disabled={isSubmitting}
+        savePhotos={saveAiPhotos}
+        onSavePhotosChange={setSaveAiPhotos}
+        onApply={applyAiResult}
+      />
       <div className="mb-3">
         <label htmlFor="species" className="form-label">
           {t('Art')}
@@ -720,7 +761,7 @@ const TreeForm: React.FC<TreeFormProps> = ({ greenAreaId, defaultCenter, onTreeC
           </button>
         ) : (
           <button type="submit" className="btn btn-success" disabled={isSubmitting || !canSubmitOnStepThree} data-tour="tree-submit">
-            {isSubmitting ? t('Wird gespeichert...') : t('Baum anlegen')}
+            {isSavingPhotos ? t('Fotos werden gespeichert...') : isSubmitting ? t('Wird gespeichert...') : t('Baum anlegen')}
           </button>
         )}
       </div>

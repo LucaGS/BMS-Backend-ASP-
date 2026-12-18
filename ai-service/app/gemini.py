@@ -9,8 +9,14 @@ from dataclasses import dataclass
 from google import genai
 from google.genai import errors, types
 
-from .models import RawSuggestion
-from .prompt import SYSTEM_INSTRUCTION, build_user_prompt
+from typing import TypeVar
+
+from pydantic import BaseModel
+
+from .models import RawSuggestion, RawTreeSuggestion
+from .prompt import SYSTEM_INSTRUCTION, TREE_SYSTEM_INSTRUCTION, build_tree_user_prompt, build_user_prompt
+
+T = TypeVar("T", bound=BaseModel)
 
 logger = logging.getLogger(__name__)
 
@@ -71,18 +77,28 @@ class GeminiAnalyzer:
         return self._client is not None
 
     async def analyze(self, transcript: str, images: list[ImageInput], tree_context: str) -> RawSuggestion:
+        """Kontrollvorschlag aus Fotos und Diktat."""
+        prompt = build_user_prompt(transcript, tree_context, len(images))
+        return await self._run(SYSTEM_INSTRUCTION, RawSuggestion, prompt, images)
+
+    async def analyze_tree(self, transcript: str, images: list[ImageInput], area_context: str) -> RawTreeSuggestion:
+        """Stammdaten für einen neuen Baum aus Fotos und Diktat."""
+        prompt = build_tree_user_prompt(transcript, area_context, len(images))
+        return await self._run(TREE_SYSTEM_INSTRUCTION, RawTreeSuggestion, prompt, images)
+
+    async def _run(self, system_instruction: str, schema: type[T], prompt: str, images: list[ImageInput]) -> T:
         if self._client is None:
             raise AnalyzerError(503, "KI-Auswertung ist noch nicht eingerichtet (GEMINI_API_KEY fehlt).")
 
         contents: list[types.Part | str] = [
             types.Part.from_bytes(data=image.data, mime_type=image.mime_type) for image in images
         ]
-        contents.append(build_user_prompt(transcript, tree_context, len(images)))
+        contents.append(prompt)
 
         config = types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
+            system_instruction=system_instruction,
             response_mime_type="application/json",
-            response_schema=RawSuggestion,
+            response_schema=schema,
             temperature=0.2,
         )
 
@@ -113,7 +129,7 @@ class GeminiAnalyzer:
             logger.warning("Gemini-Fehler: %s", exc)
             raise AnalyzerError(502, "Die KI ist gerade nicht erreichbar.") from exc
 
-        return self._parse(response)
+        return self._parse(response, schema)
 
     async def _generate_with_retry(self, model: str, contents, config, attempts: int = RETRY_ATTEMPTS):
         """Wiederholt bei Überlastung (5xx) mit kurzer Pause; andere Fehler gehen direkt weiter."""
@@ -156,13 +172,13 @@ class GeminiAnalyzer:
         return True
 
     @staticmethod
-    def _parse(response) -> RawSuggestion:
+    def _parse(response, schema: type[T]) -> T:
         parsed = response.parsed
-        if isinstance(parsed, RawSuggestion):
+        if isinstance(parsed, schema):
             return parsed
         if response.text:
             try:
-                return RawSuggestion.model_validate_json(response.text)
+                return schema.model_validate_json(response.text)
             except ValueError:
                 logger.warning("Antwort der KI nicht lesbar: %.500s", response.text)
         raise AnalyzerError(502, "Die KI hat keine verwertbare Antwort geliefert.")

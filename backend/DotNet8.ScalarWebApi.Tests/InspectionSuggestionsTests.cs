@@ -89,8 +89,9 @@ public class InspectionSuggestionsEndpointTests : IClassFixture<WebApplicationFa
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("{\"suggestion\":{}}", await response.Content.ReadAsStringAsync());
         var call = Assert.Single(_ai.Calls);
-        Assert.Equal("Totholz in der Krone", call.Transcript);
-        Assert.Equal("Stieleiche, Höhe 18 m, Stammdurchmesser 60 cm", call.TreeContext);
+        Assert.Equal("/analyze", call.Path);
+        Assert.Equal("Totholz in der Krone", call.Fields["transcript"]);
+        Assert.Equal("Stieleiche, Höhe 18 m, Stammdurchmesser 60 cm", call.Fields["treeContext"]);
         Assert.Equal(new[] { 2048 }, call.ImageSizes);
     }
 
@@ -123,6 +124,77 @@ public class InspectionSuggestionsEndpointTests : IClassFixture<WebApplicationFa
     }
 
     [Fact]
+    public async Task Analyze_IncludesStoredPhotosOfTheTree_ButNotOfOtherTrees()
+    {
+        using var client = await CreateLoggedInClientAsync();
+        var treeA = await CreateTreeAsync(client, "Linde");
+        var treeB = await CreateTreeAsync(client, "Eiche");
+        var imageA = await CreateImageAsync(client, treeA.Id, 300);
+        var imageB = await CreateImageAsync(client, treeB.Id, 400);
+
+        var form = Form("Totholz", treeA.Id, ("image/jpeg", 100));
+        form.Add(new StringContent(imageA.ToString()), "ImageIds");
+        var response = await client.PostAsync("/api/InspectionSuggestions/Analyze", form);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(new[] { 100, 300 }, Assert.Single(_ai.Calls).ImageSizes);
+
+        var foreign = Form("Totholz", treeA.Id);
+        foreign.Add(new StringContent(imageB.ToString()), "ImageIds");
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsync("/api/InspectionSuggestions/Analyze", foreign)).StatusCode);
+        Assert.Single(_ai.Calls);
+    }
+
+    [Fact]
+    public async Task TreeAnalyze_ForwardsToTreeEndpointWithAreaName()
+    {
+        using var client = await CreateLoggedInClientAsync();
+        var areaResponse = await client.PostAsJsonAsync("/api/GreenAreas/Create", new CreateGreenAreaDto { Name = "Stadtpark Nord", Latitude = 1, Longitude = 2 });
+        var area = await areaResponse.Content.ReadFromJsonAsync<GreenArea>();
+
+        var form = new MultipartFormDataContent
+        {
+            { new StringContent("Spitzahorn, Umfang 1,40 Meter"), "Transcript" },
+            { new StringContent(area!.Id.ToString()), "GreenAreaId" },
+        };
+        var photo = new ByteArrayContent(new byte[512]);
+        photo.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
+        form.Add(photo, "Images", "baum.jpg");
+
+        var response = await client.PostAsync("/api/TreeSuggestions/Analyze", form);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var call = Assert.Single(_ai.Calls);
+        Assert.Equal("/analyze-tree", call.Path);
+        Assert.Equal("Spitzahorn, Umfang 1,40 Meter", call.Fields["transcript"]);
+        Assert.Equal("Stadtpark Nord", call.Fields["areaContext"]);
+        Assert.Equal(new[] { 512 }, call.ImageSizes);
+
+        using var other = await CreateLoggedInClientAsync();
+        var foreign = new MultipartFormDataContent
+        {
+            { new StringContent("Linde"), "Transcript" },
+            { new StringContent(area.Id.ToString()), "GreenAreaId" },
+        };
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PostAsync("/api/TreeSuggestions/Analyze", foreign)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/api/TreeSuggestions/Analyze", new MultipartFormDataContent { { new StringContent(" "), "Transcript" } })).StatusCode);
+    }
+
+    private static async Task<Tree> CreateTreeAsync(HttpClient client, string species)
+    {
+        var response = await client.PostAsJsonAsync("/api/Trees/Create", new CreateTreeDto { Number = Random.Shared.Next(1, int.MaxValue), Species = species });
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<Tree>())!;
+    }
+
+    private static async Task<int> CreateImageAsync(HttpClient client, int treeId, int bytes)
+    {
+        var response = await client.PostAsJsonAsync("/api/Images/CreateImage", new CreateImageDto { TreeId = treeId, FileName = "a.jpg", ContentType = "image/jpeg", Data = new byte[bytes] });
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+    }
+
+    [Fact]
     public async Task Status_ReportsWhetherAiIsConfigured()
     {
         using var client = await CreateLoggedInClientAsync();
@@ -132,11 +204,11 @@ public class InspectionSuggestionsEndpointTests : IClassFixture<WebApplicationFa
 
     private sealed class FakeAiClient : IInspectionAiClient
     {
-        public List<(string Transcript, string TreeContext, int[] ImageSizes)> Calls { get; } = new();
+        public List<(string Path, IReadOnlyDictionary<string, string> Fields, int[] ImageSizes)> Calls { get; } = new();
 
         public bool IsConfigured => true;
 
-        public async Task<InspectionAiResult> AnalyzeAsync(string transcript, IReadOnlyList<InspectionAiImage> images, string treeContext, CancellationToken cancellationToken)
+        public async Task<InspectionAiResult> AnalyzeAsync(string path, IReadOnlyDictionary<string, string> fields, IReadOnlyList<InspectionAiImage> images, CancellationToken cancellationToken)
         {
             var sizes = new List<int>();
             foreach (var image in images)
@@ -145,7 +217,7 @@ public class InspectionSuggestionsEndpointTests : IClassFixture<WebApplicationFa
                 await image.Content.CopyToAsync(buffer, cancellationToken);
                 sizes.Add((int)buffer.Length);
             }
-            Calls.Add((transcript, treeContext, sizes.ToArray()));
+            Calls.Add((path, fields, sizes.ToArray()));
             return new InspectionAiResult(200, "{\"suggestion\":{}}");
         }
     }
@@ -153,6 +225,8 @@ public class InspectionSuggestionsEndpointTests : IClassFixture<WebApplicationFa
 
 public class InspectionAiClientTests
 {
+    private static readonly Dictionary<string, string> Fields = new() { ["transcript"] = "Totholz" };
+
     private static InspectionAiClient CreateClient(Func<HttpRequestMessage, Task<HttpResponseMessage>> handler, string? url = "http://ai-service.railway.internal:8000/", string? token = "geheim")
     {
         var config = new ConfigurationBuilder()
@@ -178,9 +252,9 @@ public class InspectionAiClientTests
         });
 
         var result = await client.AnalyzeAsync(
-            "Pilz am Stammfuß",
+            IInspectionAiClient.InspectionPath,
+            new Dictionary<string, string> { ["transcript"] = "Pilz am Stammfuß", ["treeContext"] = "Linde" },
             new[] { new InspectionAiImage(new MemoryStream(new byte[] { 1, 2, 3 }), "image/jpeg", "a.jpg") },
-            "Linde",
             CancellationToken.None);
 
         Assert.Equal(200, result.StatusCode);
@@ -200,7 +274,7 @@ public class InspectionAiClientTests
             Content = new StringContent("{\"detail\":\"Kontingent aufgebraucht\"}")
         }));
 
-        var result = await client.AnalyzeAsync("Totholz", Array.Empty<InspectionAiImage>(), "", CancellationToken.None);
+        var result = await client.AnalyzeAsync(IInspectionAiClient.InspectionPath, Fields, Array.Empty<InspectionAiImage>(), CancellationToken.None);
 
         Assert.Equal(429, result.StatusCode);
         Assert.Contains("Kontingent aufgebraucht", result.JsonBody);
@@ -214,7 +288,7 @@ public class InspectionAiClientTests
             Content = new StringContent("{\"detail\":\"Nicht berechtigt.\"}")
         }));
 
-        var result = await client.AnalyzeAsync("Totholz", Array.Empty<InspectionAiImage>(), "", CancellationToken.None);
+        var result = await client.AnalyzeAsync(IInspectionAiClient.InspectionPath, Fields, Array.Empty<InspectionAiImage>(), CancellationToken.None);
 
         Assert.Equal(503, result.StatusCode);
     }
@@ -223,11 +297,11 @@ public class InspectionAiClientTests
     public async Task UnreachableOrUnconfigured_Returns503()
     {
         var unreachable = CreateClient(_ => throw new HttpRequestException("Name or service not known"));
-        Assert.Equal(503, (await unreachable.AnalyzeAsync("Totholz", Array.Empty<InspectionAiImage>(), "", CancellationToken.None)).StatusCode);
+        Assert.Equal(503, (await unreachable.AnalyzeAsync(IInspectionAiClient.InspectionPath, Fields, Array.Empty<InspectionAiImage>(), CancellationToken.None)).StatusCode);
 
         var unconfigured = CreateClient(_ => throw new InvalidOperationException("darf nicht aufgerufen werden"), url: null);
         Assert.False(unconfigured.IsConfigured);
-        Assert.Equal(503, (await unconfigured.AnalyzeAsync("Totholz", Array.Empty<InspectionAiImage>(), "", CancellationToken.None)).StatusCode);
+        Assert.Equal(503, (await unconfigured.AnalyzeAsync(IInspectionAiClient.InspectionPath, Fields, Array.Empty<InspectionAiImage>(), CancellationToken.None)).StatusCode);
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> handler) : HttpMessageHandler

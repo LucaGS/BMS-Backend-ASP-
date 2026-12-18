@@ -14,12 +14,19 @@ namespace DotNet8.WebApi.Services
     /// </summary>
     public interface IInspectionAiClient
     {
+        public const string InspectionPath = "/analyze";
+        public const string TreePath = "/analyze-tree";
+
         bool IsConfigured { get; }
 
+        /// <summary>
+        /// Schickt Textfelder und Fotos als multipart an einen Endpunkt des KI-Dienstes
+        /// (<see cref="InspectionPath"/> oder <see cref="TreePath"/>).
+        /// </summary>
         Task<InspectionAiResult> AnalyzeAsync(
-            string transcript,
+            string path,
+            IReadOnlyDictionary<string, string> fields,
             IReadOnlyList<InspectionAiImage> images,
-            string treeContext,
             CancellationToken cancellationToken);
     }
 
@@ -34,9 +41,9 @@ namespace DotNet8.WebApi.Services
         public bool IsConfigured => Uri.TryCreate(BaseUrl, UriKind.Absolute, out _);
 
         public async Task<InspectionAiResult> AnalyzeAsync(
-            string transcript,
+            string path,
+            IReadOnlyDictionary<string, string> fields,
             IReadOnlyList<InspectionAiImage> images,
-            string treeContext,
             CancellationToken cancellationToken)
         {
             if (!IsConfigured)
@@ -45,8 +52,10 @@ namespace DotNet8.WebApi.Services
             }
 
             using var form = new MultipartFormDataContent();
-            form.Add(new StringContent(transcript), "transcript");
-            form.Add(new StringContent(treeContext), "treeContext");
+            foreach (var (name, value) in fields)
+            {
+                form.Add(new StringContent(value), name);
+            }
             foreach (var image in images)
             {
                 var part = new StreamContent(image.Content);
@@ -54,7 +63,7 @@ namespace DotNet8.WebApi.Services
                 form.Add(part, "images", string.IsNullOrWhiteSpace(image.FileName) ? "foto.jpg" : image.FileName);
             }
 
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/analyze") { Content = form };
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}{path}") { Content = form };
             var token = configuration[TokenKey];
             if (!string.IsNullOrWhiteSpace(token))
             {

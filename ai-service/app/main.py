@@ -12,8 +12,8 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadF
 from fastapi.responses import JSONResponse
 
 from .gemini import AnalyzerError, GeminiAnalyzer, ImageInput
-from .models import AnalyzeResponse
-from .sanitize import sanitize
+from .models import AnalyzeResponse, AnalyzeTreeResponse
+from .sanitize import sanitize, sanitize_tree
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("ai-service")
@@ -53,13 +53,8 @@ def health(analyzer: Annotated[GeminiAnalyzer, Depends(get_analyzer)]) -> dict:
     return {"status": "ok", "geminiConfigured": analyzer.configured, "model": analyzer.model}
 
 
-@app.post("/analyze", response_model=AnalyzeResponse, dependencies=[Depends(require_internal_token)])
-async def analyze(
-    analyzer: Annotated[GeminiAnalyzer, Depends(get_analyzer)],
-    transcript: Annotated[str, Form(description="Diktierter Befund (Web Speech API).")] = "",
-    treeContext: Annotated[str, Form(description="Optional, z. B. 'Stieleiche, 18 m, StD 60 cm'.")] = "",
-    images: Annotated[list[UploadFile] | None, File(description="Fotos des Baums.")] = None,
-) -> AnalyzeResponse:
+async def _read_inputs(transcript: str, images: list[UploadFile] | None) -> tuple[str, list[ImageInput]]:
+    """Prüft Diktat und Fotos; wirft verständliche Fehler für das Frontend."""
     transcript = transcript.strip()[:MAX_TRANSCRIPT_CHARS]
     files = [f for f in (images or []) if f.filename]
 
@@ -77,7 +72,17 @@ async def analyze(
         if len(data) > MAX_IMAGE_BYTES:
             raise HTTPException(status_code=413, detail="Ein Foto ist zu groß. Bitte verkleinert hochladen.")
         image_inputs.append(ImageInput(data=data, mime_type=mime_type))
+    return transcript, image_inputs
 
+
+@app.post("/analyze", response_model=AnalyzeResponse, dependencies=[Depends(require_internal_token)])
+async def analyze(
+    analyzer: Annotated[GeminiAnalyzer, Depends(get_analyzer)],
+    transcript: Annotated[str, Form(description="Diktierter Befund (Web Speech API).")] = "",
+    treeContext: Annotated[str, Form(description="Optional, z. B. 'Stieleiche, 18 m, StD 60 cm'.")] = "",
+    images: Annotated[list[UploadFile] | None, File(description="Fotos des Baums.")] = None,
+) -> AnalyzeResponse:
+    transcript, image_inputs = await _read_inputs(transcript, images)
     raw = await analyzer.analyze(transcript, image_inputs, treeContext.strip()[:500])
     suggestion, discarded = sanitize(raw)
     if discarded:
@@ -88,4 +93,20 @@ async def analyze(
         suggestion=suggestion,
         hints=[h.strip() for h in raw.hints if h.strip()],
         discardedFindings=discarded,
+    )
+
+
+@app.post("/analyze-tree", response_model=AnalyzeTreeResponse, dependencies=[Depends(require_internal_token)])
+async def analyze_tree(
+    analyzer: Annotated[GeminiAnalyzer, Depends(get_analyzer)],
+    transcript: Annotated[str, Form(description="Diktat zum neuen Baum (Art, Maße, Lage).")] = "",
+    areaContext: Annotated[str, Form(description="Optional: Name der Grünfläche.")] = "",
+    images: Annotated[list[UploadFile] | None, File(description="Fotos des Baums.")] = None,
+) -> AnalyzeTreeResponse:
+    transcript, image_inputs = await _read_inputs(transcript, images)
+    raw = await analyzer.analyze_tree(transcript, image_inputs, areaContext.strip()[:200])
+    return AnalyzeTreeResponse(
+        model=analyzer.model,
+        suggestion=sanitize_tree(raw),
+        hints=[h.strip() for h in raw.hints if h.strip()],
     )

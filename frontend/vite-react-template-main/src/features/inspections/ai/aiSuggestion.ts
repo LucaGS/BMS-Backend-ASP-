@@ -47,19 +47,11 @@ export const fetchAiAvailable = async (): Promise<boolean> => {
   }
 };
 
-export const requestAiSuggestion = async (params: {
-  treeId: number;
-  transcript: string;
-  images: Blob[];
-}): Promise<AiAnalyzeResponse> => {
-  const body = new FormData();
-  body.append('TreeId', String(params.treeId));
-  body.append('Transcript', params.transcript);
-  params.images.forEach((image, index) => body.append('Images', image, `foto-${index + 1}.jpg`));
-
+/** Schickt ein KI-Formular ans Backend und liefert das JSON zurück oder wirft eine verständliche Meldung. */
+export const postAiForm = async (path: string, body: FormData): Promise<unknown> => {
   let response: Response;
   try {
-    response = await authFetch(`${API_BASE_URL}/api/InspectionSuggestions/Analyze`, { method: 'POST', body });
+    response = await authFetch(`${API_BASE_URL}${path}`, { method: 'POST', body });
   } catch {
     throw new AiRequestError('Keine Verbindung. Bitte später erneut versuchen.');
   }
@@ -73,12 +65,30 @@ export const requestAiSuggestion = async (params: {
       response.status === 429 ? 'Zu viele Auswertungen in kurzer Zeit. Bitte kurz warten.' : 'Die KI-Auswertung hat nicht geklappt.',
     );
   }
-  return normalizeResponse(data);
+  return data;
+};
+
+export const appendImages = (body: FormData, images: Blob[]) =>
+  images.forEach((image, index) => body.append('Images', image, `foto-${index + 1}.jpg`));
+
+export const requestAiSuggestion = async (params: {
+  treeId: number;
+  transcript: string;
+  images: Blob[];
+  /** Bereits gespeicherte Baumfotos, die mit ausgewertet werden sollen. */
+  imageIds?: number[];
+}): Promise<AiAnalyzeResponse> => {
+  const body = new FormData();
+  body.append('TreeId', String(params.treeId));
+  body.append('Transcript', params.transcript);
+  appendImages(body, params.images);
+  (params.imageIds ?? []).forEach((id) => body.append('ImageIds', String(id)));
+  return normalizeResponse(await postAiForm('/api/InspectionSuggestions/Analyze', body));
 };
 
 type Json = Record<string, unknown>;
-const asRecord = (value: unknown): Json => (value && typeof value === 'object' ? (value as Json) : {});
-const strings = (value: unknown) => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
+export const asRecord = (value: unknown): Json => (value && typeof value === 'object' ? (value as Json) : {});
+export const strings = (value: unknown) => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
 
 const emptyArea = (): AiAreaSuggestion => ({ notes: '', findings: [] });
 

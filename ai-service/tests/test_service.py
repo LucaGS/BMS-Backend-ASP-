@@ -48,6 +48,9 @@ class FakeAnalyzer:
             raise self.result
         return self.result
 
+    async def analyze_tree(self, transcript, images, area_context):
+        return await self.analyze(transcript, images, area_context)
+
 
 @pytest.fixture
 def client_with(monkeypatch):
@@ -349,3 +352,93 @@ def test_overload_without_alternative_returns_503(monkeypatch):
         asyncio.run(analyzer.analyze("Totholz", [], ""))
     assert exc.value.status_code == 503
     assert "überlastet" in exc.value.message
+
+
+
+# --- Neuer Baum ----------------------------------------------------------------------------------
+
+def raw_tree(**overrides):
+    from app.models import RawTreeSuggestion
+
+    base = dict(
+        species="",
+        speciesCertainty="unklar",
+        number=0,
+        treeSizeMeters=0,
+        treeSizeEstimated=False,
+        crownDiameterMeters=0,
+        crownDiameterEstimated=False,
+        numberOfTrunks=0,
+        trunkDiametersCm=[],
+        trafficSafetyExpectation="unklar",
+        hints=[],
+    )
+    base.update(overrides)
+    return RawTreeSuggestion(**base)
+
+
+def test_sanitize_tree_keeps_plausible_values():
+    from app.sanitize import sanitize_tree
+
+    tree = sanitize_tree(
+        raw_tree(
+            species=" Spitzahorn (Acer platanoides) ",
+            speciesCertainty="diktiert",
+            number=17,
+            treeSizeMeters=14.04,
+            treeSizeEstimated=True,
+            crownDiameterMeters=500,
+            crownDiameterEstimated=True,
+            numberOfTrunks=2,
+            trunkDiametersCm=[45, 38, 0, 30, 20],
+            trafficSafetyExpectation="Höher",
+        )
+    )
+    assert tree.species == "Spitzahorn (Acer platanoides)"
+    assert tree.number == 17
+    assert tree.treeSizeMeters == 14.0 and tree.treeSizeEstimated
+    assert tree.crownDiameterMeters is None and not tree.crownDiameterEstimated
+    assert tree.numberOfTrunks == 2
+    assert tree.trunkDiametersCm == [45, 38, 30]
+    assert tree.trafficSafetyExpectation == "Höher"
+
+
+def test_sanitize_tree_leaves_unknown_values_empty():
+    from app.sanitize import sanitize_tree
+
+    tree = sanitize_tree(raw_tree(speciesCertainty="vermutet"))
+    assert tree.species is None and tree.speciesCertainty == "unklar"
+    assert tree.number is None and tree.numberOfTrunks is None and tree.trafficSafetyExpectation is None
+
+
+def test_analyze_tree_endpoint(client_with):
+    client, fake = client_with(raw_tree(species="Winterlinde (Tilia cordata)", speciesCertainty="vermutet", hints=["Höhe geschätzt."]))
+    response = client.post(
+        "/analyze-tree",
+        data={"transcript": "Linde, Umfang 1,20 Meter", "areaContext": "Stadtpark"},
+        files=[("images", ("baum.jpg", JPEG, "image/jpeg"))],
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["suggestion"]["species"] == "Winterlinde (Tilia cordata)"
+    assert body["hints"] == ["Höhe geschätzt."]
+    assert fake.calls[0][0] == "Linde, Umfang 1,20 Meter" and fake.calls[0][2] == "Stadtpark"
+    assert client.post("/analyze-tree", data={"transcript": " "}).status_code == 400
+
+
+def test_gemini_tree_request_uses_tree_schema(monkeypatch):
+    from app.models import RawTreeSuggestion
+
+    analyzer = GeminiAnalyzer(api_key="test-key", model="gemini-test")
+    captured = {}
+    expected = raw_tree(species="Stieleiche (Quercus robur)")
+
+    async def fake_generate_content(*, model, contents, config):
+        captured.update(contents=contents, config=config)
+        return SimpleNamespace(parsed=None, text=expected.model_dump_json())
+
+    monkeypatch.setattr(analyzer._client.aio.models, "generate_content", fake_generate_content)
+    assert asyncio.run(analyzer.analyze_tree("Eiche", [], "Stadtpark")) == expected
+    assert captured["config"].response_schema is RawTreeSuggestion
+    assert "Stammdurchmesser nur aus dem Diktat" in captured["config"].system_instruction
+    assert "Stadtpark" in captured["contents"][-1]

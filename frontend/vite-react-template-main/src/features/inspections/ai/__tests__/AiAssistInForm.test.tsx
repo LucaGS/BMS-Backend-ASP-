@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@/test/test-utils';
 import InspectionForm from '../../forms/InspectionForm';
 import { VITALITY_OPTIONS } from '@/entities/inspection';
+import { loadAiHandoff, saveAiHandoff } from '../aiHandoff';
 
 const fetchMock = vi.spyOn(global, 'fetch');
 
@@ -26,14 +27,16 @@ const suggestion = {
   },
 };
 
-type Options = { available?: boolean; analyze?: () => Response };
+type Options = { available?: boolean; analyze?: () => Response; images?: unknown[] };
 
-const mockApi = ({ available = true, analyze = () => jsonResponse(suggestion) }: Options = {}) => {
+const mockApi = ({ available = true, analyze = () => jsonResponse(suggestion), images = [] }: Options = {}) => {
   const measures = [{ id: 7, measureName: 'Totholzentfernung', description: '' }];
   fetchMock.mockImplementation(async (input, init) => {
     const url = String(input);
     if (url.endsWith('/api/InspectionSuggestions/Status')) return jsonResponse({ available });
     if (url.endsWith('/api/InspectionSuggestions/Analyze')) return analyze();
+    if (url.includes('/api/Images/GetImages/')) return jsonResponse(images);
+    if (/\/api\/Images\/\d+\/content$/.test(url)) return new Response(new Blob([new Uint8Array([1])]), { status: 200 });
     if (url.endsWith('/api/ArboriculturalMeasures/Create')) {
       measures.push({ id: 8, measureName: JSON.parse(String(init?.body)).measureName, description: '' });
       return jsonResponse({ id: 8 });
@@ -50,6 +53,7 @@ describe('KI-Assistent im Kontrollformular', () => {
   beforeEach(() => {
     fetchMock.mockReset();
     localStorage.clear();
+    sessionStorage.clear();
   });
 
   it('is hidden when the AI is not set up', async () => {
@@ -117,5 +121,30 @@ describe('KI-Assistent im Kontrollformular', () => {
     await userEvent.click(screen.getByRole('button', { name: /^auswerten$/i }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/kontingent ist gerade aufgebraucht/i);
+  });
+
+  it('preselects the photo saved when the tree was created and sends it along', async () => {
+    mockApi({
+      images: [
+        { id: 500, treeId: 5, fileName: 'alt.jpg', contentType: 'image/jpeg', sizeBytes: 1, contentUrl: 'api/Images/500/content' },
+        { id: 501, treeId: 5, fileName: 'neu.jpg', contentType: 'image/jpeg', sizeBytes: 1, contentUrl: 'api/Images/501/content' },
+      ],
+    });
+    saveAiHandoff(5, [501]);
+    render(<InspectionForm treeId={5} />);
+
+    // Bereich ist schon aufgeklappt, das Foto vom Anlegen ausgewählt.
+    const stored = await screen.findAllByRole('button', { pressed: true, name: /gespeichertes foto/i });
+    expect(stored).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /gespeichertes foto/i })).toHaveLength(2);
+
+    await userEvent.click(screen.getByRole('button', { name: /^auswerten$/i }));
+    expect(await screen.findByText(/vorschlag der ki/i)).toBeInTheDocument();
+    const sent = callsTo('/api/InspectionSuggestions/Analyze')[0][1]?.body as FormData;
+    expect(sent.getAll('ImageIds')).toEqual(['501']);
+    expect(sent.getAll('Images')).toHaveLength(0);
+
+    await userEvent.click(screen.getByRole('button', { name: /in formular übernehmen/i }));
+    expect(loadAiHandoff(5)).toEqual([]);
   });
 });
