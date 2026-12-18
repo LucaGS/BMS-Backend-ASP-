@@ -10,6 +10,9 @@ Demo Frontend : https://bms-frontnend-react-demo.up.railway.app/
 - Bilder: `api/Images/GetImages/{treeId}` liefert nur Metadaten (ohne Bilddaten). Die Bilddatei selbst kommt über `api/Images/{id}/content` mit `Cache-Control: private, max-age=31536000, immutable` und ETag, damit der Browser sie cacht. Ein Update legt deshalb ein neues Bild mit neuer ID an.
 - Datenzugriff: `Data/AppDbContext` mit EF Core; Index auf (`UserId`, `Number`) bei `Tree` verhindert Nummern-Duplikate pro Nutzer.
 
+## KI-Dienst (Foto + Diktat)
+Im Ordner `ai-service/` liegt ein eigener Python-Dienst (FastAPI + Google Gemini), der aus Fotos und diktierten Befunden Vorschläge für das Kontrollformular erzeugt. Er läuft als eigener Railway-Dienst im privaten Netz. Details: [ai-service/README.md](ai-service/README.md).
+
 ## Setup & Run
 Voraussetzungen: .NET 8 SDK, optional PostgreSQL.
 
