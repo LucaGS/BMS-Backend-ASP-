@@ -5,6 +5,7 @@ import { useSettings } from '@/shared/settings/useSettings';
 import { DEFAULT_SETTINGS, type Language, type ThemePreference } from '@/shared/settings/settingsStore';
 import { clearTreeImageCache } from '@/features/trees/utils/treeImageCache';
 import { openTutorialWelcome } from '@/features/tutorial/tutorialStore';
+import { openWhatsNew } from '@/features/whats-new/whatsNewStore';
 import { openHelpChat } from '@/features/help/helpStore';
 import { useTutorialState } from '@/features/tutorial/useTutorial';
 
@@ -187,6 +188,24 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ isAuthenticated = false, on
               disabled={!isAuthenticated || tutorialBusy}
             >
               {t('Starten')}
+            </button>
+          </div>
+          <div className="settings-row">
+            <div>
+              <div className="settings-row__label">{t('Neuigkeiten')}</div>
+              <div className="settings-row__hint">
+                {isAuthenticated
+                  ? t('Neue Funktionen der letzten Updates noch einmal ansehen.')
+                  : t('Nach dem Anmelden verfügbar.')}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-outline-secondary btn-sm"
+              onClick={openWhatsNew}
+              disabled={!isAuthenticated || tutorialBusy}
+            >
+              {t('Ansehen')}
             </button>
           </div>
           <div className="settings-row">

@@ -77,7 +77,8 @@ Das Frontend ist eine reine Single-Page-App. Der Frontend-Dienst liefert nur die
 | Karten | Leaflet 1.9.4 wird zur Laufzeit von unpkg.com nachgeladen (`src/shared/maps/leafletUtils.ts`), Kacheln von OpenStreetMap |
 | PDF | `@react-pdf/renderer`, im Browser erzeugt, lazy geladen |
 | Sprache | Deutsch und Englisch (`src/shared/i18n/`); Kundendokumente (PDF, Erinnerungsmail) sind immer Deutsch |
-| Lokaler Zustand | `localStorage`: `token` (JWT), `bms-settings` (Sprache, Darstellung), `bms-tutorial` (Stand der Einführungstour) |
+| Lokaler Zustand | `localStorage`: `token` (JWT), `bms-settings` (Sprache, Darstellung), `bms-tutorial` (Stand der Einführungstour), `bms-whats-new` (schon gezeigte Neuigkeiten) |
+| Neuigkeiten nach Deploy | Popup „Neu in BMS“ beim ersten Öffnen nach einem Deploy mit neuen Funktionen. Neue Funktion = neuer Eintrag oben in `src/features/whats-new/releases.ts` plus englischer Text in `src/shared/i18n/en-whats-new.ts`. Deploys ohne neuen Eintrag zeigen kein Popup |
 
 Routen (aus `src/app/App.tsx`):
 
