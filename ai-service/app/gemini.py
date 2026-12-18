@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 from dataclasses import dataclass
 
 from google import genai
@@ -13,6 +14,24 @@ from .prompt import SYSTEM_INSTRUCTION, build_user_prompt
 logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "gemini-flash-latest"
+# Die Modellliste und Aliase wie "gemini-flash-latest" gibt es nur in v1beta; v1 kennt sie nicht.
+API_VERSION = "v1beta"
+_EXCLUDED_MODEL_PARTS = ("lite", "tts", "image", "live", "audio", "embedding", "robotics", "computer-use", "native")
+
+
+def pick_flash_model(models: list[tuple[str, list[str]]]) -> str | None:
+    """Wählt aus (Name, unterstützte Aktionen) das neueste allgemeine Flash-Modell, stabile vor Preview."""
+    candidates = []
+    for name, actions in models:
+        short = name.removeprefix("models/")
+        if "flash" not in short or "generateContent" not in (actions or []):
+            continue
+        if any(part in short for part in _EXCLUDED_MODEL_PARTS) or short.endswith("-latest"):
+            continue
+        version = tuple(int(n) for n in re.findall(r"\d+", short.split("flash")[0]))
+        is_stable = "preview" not in short and "exp" not in short
+        candidates.append((is_stable, version, -len(short), short))
+    return max(candidates)[3] if candidates else None
 
 
 @dataclass
@@ -34,7 +53,12 @@ class GeminiAnalyzer:
     def __init__(self, api_key: str | None = None, model: str | None = None):
         self.api_key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
         self.model = model or os.getenv("GEMINI_MODEL", DEFAULT_MODEL)
-        self._client = genai.Client(api_key=self.api_key) if self.api_key else None
+        self._client = (
+            genai.Client(api_key=self.api_key, http_options=types.HttpOptions(api_version=API_VERSION))
+            if self.api_key
+            else None
+        )
+        self._fallback_tried = False
 
     @property
     def configured(self) -> bool:
@@ -57,9 +81,17 @@ class GeminiAnalyzer:
         )
 
         try:
-            response = await self._client.aio.models.generate_content(
-                model=self.model, contents=contents, config=config
-            )
+            try:
+                response = await self._client.aio.models.generate_content(
+                    model=self.model, contents=contents, config=config
+                )
+            except errors.ClientError as exc:
+                # Modellname unbekannt (z. B. Alias abgeschaltet): einmal ein verfügbares Flash-Modell suchen.
+                if exc.code != 404 or not await self._switch_to_available_model():
+                    raise
+                response = await self._client.aio.models.generate_content(
+                    model=self.model, contents=contents, config=config
+                )
         except errors.ClientError as exc:
             if exc.code == 429:
                 raise AnalyzerError(429, "Das kostenlose KI-Kontingent ist gerade aufgebraucht. Bitte später erneut versuchen.") from exc
@@ -69,6 +101,28 @@ class GeminiAnalyzer:
             logger.warning("Gemini-Fehler: %s", exc)
             raise AnalyzerError(502, "Die KI ist gerade nicht erreichbar.") from exc
 
+        return self._parse(response)
+
+    async def _switch_to_available_model(self) -> bool:
+        if self._fallback_tried or self._client is None:
+            return False
+        self._fallback_tried = True
+        try:
+            pager = await self._client.aio.models.list()
+            models = [(m.name or "", list(m.supported_actions or [])) async for m in pager]
+        except errors.APIError as exc:
+            logger.warning("Modellliste nicht abrufbar: %s", exc)
+            return False
+        chosen = pick_flash_model(models)
+        if not chosen:
+            logger.warning("Kein passendes Flash-Modell gefunden (%d Modelle).", len(models))
+            return False
+        logger.warning("Modell %s nicht verfügbar, nutze %s. GEMINI_MODEL setzen, um das festzulegen.", self.model, chosen)
+        self.model = chosen
+        return True
+
+    @staticmethod
+    def _parse(response) -> RawSuggestion:
         parsed = response.parsed
         if isinstance(parsed, RawSuggestion):
             return parsed
