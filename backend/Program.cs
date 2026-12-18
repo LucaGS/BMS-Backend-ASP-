@@ -10,6 +10,7 @@ using Scalar.AspNetCore;
 using System.Text;
 using System.Threading.RateLimiting;
 using DotNet8.WebApi.Controllers;
+using DotNet8.WebApi.Extensions;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -120,6 +121,12 @@ builder.Services.AddScoped<IImageService, ImageService>();
 builder.Services.AddScoped<IArboriculturalMeasuresService, ArboriculturalMeasuresService>();
 builder.Services.AddScoped<IShareLinkService, ShareLinkService>();
 
+// KI-Vorschläge: Aufruf des Python-Dienstes (ai-service) über Railways privates Netz.
+builder.Services.AddHttpClient<IInspectionAiClient, InspectionAiClient>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(90);
+});
+
 // Oeffentliche Kunden-Links: Anfragen pro Client begrenzen, damit niemand Tokens durchprobieren kann.
 // Hinter dem Railway-Proxy steht die echte Client-IP in X-Forwarded-For.
 builder.Services.AddRateLimiter(options =>
@@ -134,6 +141,20 @@ builder.Services.AddRateLimiter(options =>
         return RateLimitPartition.GetFixedWindowLimiter(clientKey, _ => new FixedWindowRateLimiterOptions
         {
             PermitLimit = 300,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0
+        });
+    });
+
+    // KI-Vorschläge: schont das kostenlose Gemini-Kontingent (pro Nutzer).
+    options.AddPolicy(InspectionSuggestionsController.RateLimitPolicy, context =>
+    {
+        var userKey = context.User.TryGetUserId(out var userId)
+            ? $"user-{userId}"
+            : context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(userKey, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 10,
             Window = TimeSpan.FromMinutes(1),
             QueueLimit = 0
         });
