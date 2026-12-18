@@ -5,8 +5,46 @@ namespace DotNet8.WebApi.Services
     using DotNet8.WebApi.Entities;
     using Microsoft.EntityFrameworkCore;
 
-    public class InspectionService(AppDbContext context) : IInspectionService
+    public class InspectionService(AppDbContext context, TimeProvider? timeProvider = null) : IInspectionService
     {
+        private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
+
+        /// <summary>Meldung, wenn eine Kontrolle nach ihrem Erstellungstag geändert oder gelöscht werden soll.</summary>
+        public const string NotEditableMessage = "Kontrollen können nur am Tag ihrer Erstellung geändert oder gelöscht werden.";
+
+        private static readonly TimeZoneInfo BusinessTimeZone = ResolveBusinessTimeZone();
+
+        private static TimeZoneInfo ResolveBusinessTimeZone()
+        {
+            try
+            {
+                return TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin");
+            }
+            catch (Exception)
+            {
+                return TimeZoneInfo.Utc;
+            }
+        }
+
+        /// <summary>
+        /// Eine Kontrolle ist ein Protokoll: Korrekturen sind nur am selben Kalendertag (deutsche Zeit) erlaubt.
+        /// </summary>
+        public bool IsEditableToday(Inspection inspection)
+        {
+            var performedUtc = DateTime.SpecifyKind(inspection.PerformedAt, DateTimeKind.Utc);
+            var performedLocal = TimeZoneInfo.ConvertTimeFromUtc(performedUtc, BusinessTimeZone).Date;
+            var todayLocal = TimeZoneInfo.ConvertTimeFromUtc(clock.GetUtcNow().UtcDateTime, BusinessTimeZone).Date;
+            return performedLocal == todayLocal;
+        }
+
+        private void EnsureEditableToday(Inspection inspection)
+        {
+            if (!IsEditableToday(inspection))
+            {
+                throw new InvalidOperationException(NotEditableMessage);
+            }
+        }
+
         /// <summary>
         /// Creates a new inspection for a tree including child inspection entities, sets last inspection on the tree and next inspection date
         /// (crown, trunk, and stem base) and optional arboricultural measures.
@@ -17,13 +55,14 @@ namespace DotNet8.WebApi.Services
             var inspection = new Inspection
             {
                 TreeId = request.TreeId,
-                PerformedAt = DateTime.UtcNow,
+                PerformedAt = clock.GetUtcNow().UtcDateTime,
                 IsSafeForTraffic = request.IsSafeForTraffic,
                 UserId = userId,
                 NewInspectionIntervall = request.NewInspectionIntervall,
                 DevelopmentalStage = request.DevelopmentalStage ?? string.Empty,
                 Vitality = request.Vitality,
-                Description = request.Description ?? string.Empty
+                Description = request.Description ?? string.Empty,
+                MeasureDeadline = request.MeasureDeadline ?? string.Empty
             };
 
             // Verify that the referenced tree exists and belongs to the current user
@@ -119,6 +158,8 @@ namespace DotNet8.WebApi.Services
                 return null;
             }
 
+            EnsureEditableToday(inspection);
+
             var measureIds = request.ArboriculturalMeasureIds.Distinct().ToList();
             var measures = new List<ArboriculturalMeasure>();
             if (measureIds.Any())
@@ -140,6 +181,7 @@ namespace DotNet8.WebApi.Services
             inspection.DevelopmentalStage = request.DevelopmentalStage ?? string.Empty;
             inspection.Vitality = request.Vitality;
             inspection.Description = request.Description ?? string.Empty;
+            inspection.MeasureDeadline = request.MeasureDeadline ?? string.Empty;
             inspection.ArboriculturalMeasures = measures;
 
             var tree = await context.Trees
@@ -187,6 +229,8 @@ namespace DotNet8.WebApi.Services
             {
                 return false;
             }
+
+            EnsureEditableToday(inspection);
 
             context.CrownInspections.Remove(inspection.CrownInspection);
             context.TrunkInspections.Remove(inspection.TrunkInspection);

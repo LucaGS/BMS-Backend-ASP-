@@ -182,4 +182,55 @@ public class InspectionServiceTests
         Assert.Equal(first.Id, treeAfter.LastInspectionId);
         Assert.True(treeAfter.NextInspection > DateTime.MinValue);
     }
+
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private static CreateInspectionDto MinimalCreate(int treeId) => new()
+    {
+        TreeId = treeId,
+        IsSafeForTraffic = true,
+        NewInspectionIntervall = 12,
+        MeasureDeadline = "Sofort",
+        CrownInspection = new CreateCrownInspectionDto(),
+        TrunkInspection = new CreateTrunkInspectionDto(),
+        StemBaseInspection = new CreateStemBaseInspectionDto()
+    };
+
+    [Fact]
+    public async Task UpdateAndDelete_AreRejectedOnAnotherDay()
+    {
+        await using var context = CreateContext();
+        var tree = new Tree { UserId = 1, Number = 1, GreenAreaId = 1, Species = "Oak" };
+        context.Trees.Add(tree);
+        await context.SaveChangesAsync();
+        // 10:00 Uhr deutscher Zeit
+        var clock = new FixedTimeProvider(new DateTimeOffset(2026, 12, 18, 9, 0, 0, TimeSpan.Zero));
+        var service = new InspectionService(context, clock);
+        var created = await service.CreateInspectionAsync(MinimalCreate(tree.Id), userId: 1);
+        Assert.Equal("Sofort", created.MeasureDeadline);
+
+        // Am selben Abend (23:30 deutscher Zeit) noch erlaubt
+        clock.Now = new DateTimeOffset(2026, 12, 18, 22, 30, 0, TimeSpan.Zero);
+        Assert.True(service.IsEditableToday(created));
+        var updated = await service.UpdateInspectionAsync(created.Id, new UpdateInspectionDto
+        {
+            IsSafeForTraffic = false,
+            NewInspectionIntervall = 6,
+            MeasureDeadline = "Innerhalb von 3 Monaten"
+        }, userId: 1);
+        Assert.Equal("Innerhalb von 3 Monaten", updated!.MeasureDeadline);
+
+        // Nach Mitternacht deutscher Zeit (23:30 UTC = 00:30 MEZ) gesperrt
+        clock.Now = new DateTimeOffset(2026, 12, 18, 23, 30, 0, TimeSpan.Zero);
+        Assert.False(service.IsEditableToday(created));
+        var updateError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.UpdateInspectionAsync(created.Id, new UpdateInspectionDto(), userId: 1));
+        Assert.Equal(InspectionService.NotEditableMessage, updateError.Message);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.DeleteInspectionAsync(created.Id, userId: 1));
+        Assert.Equal(1, await context.Inspections.CountAsync());
+    }
 }

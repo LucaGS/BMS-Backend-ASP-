@@ -92,4 +92,25 @@ public class TreeServiceTests
         Assert.False(deleted);
         Assert.Equal(1, context.Trees.Count());
     }
+
+    [Fact]
+    public async Task DeleteTreeAsync_RemovesInspectionsAndImagesOfTree()
+    {
+        await using var context = TestingHelpers.CreateContext();
+        var service = new TreeService(context);
+        var tree = await service.CreateTreeAsync(new CreateTreeDto { Number = 7, GreenAreaId = 1, Species = "Linde" }, userId: 1);
+        var other = await service.CreateTreeAsync(new CreateTreeDto { Number = 8, GreenAreaId = 1, Species = "Eiche" }, userId: 1);
+        var inspections = new InspectionService(context);
+        await inspections.CreateInspectionAsync(new CreateInspectionDto { TreeId = tree!.Id, NewInspectionIntervall = 12 }, userId: 1);
+        await inspections.CreateInspectionAsync(new CreateInspectionDto { TreeId = other!.Id, NewInspectionIntervall = 12 }, userId: 1);
+        context.Images.Add(new Image { TreeId = tree.Id, FileName = "a.jpg", ContentType = "image/jpeg", Data = new byte[] { 1 } });
+        await context.SaveChangesAsync();
+
+        var deleted = await service.DeleteTreeAsync(tree.Id, userId: 1);
+
+        Assert.True(deleted);
+        Assert.Single(context.Inspections);
+        Assert.Equal(other.Id, context.Inspections.Single().TreeId);
+        Assert.Empty(context.Images);
+    }
 }

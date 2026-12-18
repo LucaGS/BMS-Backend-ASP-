@@ -192,6 +192,7 @@ namespace DotNet8.WebApi.Services
             Vitality = inspection.Vitality,
             DevelopmentalStage = inspection.DevelopmentalStage,
             Description = inspection.Description,
+            MeasureDeadline = inspection.MeasureDeadline,
             NewInspectionIntervall = inspection.NewInspectionIntervall,
             Measures = inspection.ArboriculturalMeasures
                 .OrderBy(m => m.MeasureName)
