@@ -17,6 +17,7 @@ import { useT } from '@/shared/i18n';
 import { useSettings } from '@/shared/settings/useSettings';
 import TutorialHost from '@/features/tutorial/components/TutorialHost';
 import HelpWidget from '@/features/help/components/HelpWidget';
+import WhatsNewHost from '@/features/whats-new/components/WhatsNewHost';
 import { useTutorialDataVersion } from '@/features/tutorial/useTutorial';
 import ToastHost from '@/shared/components/ToastHost';
 
@@ -404,6 +405,7 @@ const AppShell: React.FC = () => {
       <ToastHost />
       <CookieBanner />
       <TutorialHost isAuthenticated={authStatus === 'authenticated'} />
+      <WhatsNewHost isAuthenticated={authStatus === 'authenticated'} />
       {showMobileBottomNav && <HelpWidget />}
     </div>
   );

@@ -2,10 +2,12 @@
 // Fehlt ein Eintrag, wird automatisch der deutsche Text angezeigt.
 import { enTutorial } from "./en-tutorial";
 import { enHelp } from "./en-help";
+import { enWhatsNew } from "./en-whats-new";
 
 export const en: Record<string, string> = {
   ...enTutorial,
   ...enHelp,
+  ...enWhatsNew,
   "+ Neue Maßnahme": "+ New measure",
   ". Übernehmen, um die Felder zu füllen.": ". Apply it to fill in the fields.",
   "1 - Ohne Schadensmerkmale": "1 - No signs of damage",
