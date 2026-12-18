@@ -12,6 +12,9 @@ Browser ──(Foto + Diktat)──> ASP.NET-Backend ──(privates Netz)──
 Der Dienst wird nur vom Backend aufgerufen, nicht direkt vom Browser. Die Spracherkennung läuft
 kostenlos im Browser (Web Speech API), hier kommt nur der fertige Text an.
 
+Der Ordner ist eigenständig (eigenes Dockerfile, eigene Abhängigkeiten) und kann unverändert
+als `ai-service/` in ein Monorepo neben Frontend und Backend wandern.
+
 ## Endpunkte
 
 ### `GET /health`

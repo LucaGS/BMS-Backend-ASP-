@@ -61,6 +61,16 @@ def client_with(monkeypatch):
     main.app.dependency_overrides.clear()
 
 
+def _find_backend_entity(entity: str) -> Path | None:
+    """Sucht Entities/<entity>.cs neben dem Dienst, egal ob im Backend-Repo oder im Monorepo."""
+    service_root = Path(__file__).resolve().parents[1]
+    for base in service_root.parents[:2]:
+        for candidate in [base / "Entities", *base.glob("*/Entities")]:
+            if (candidate / f"{entity}.cs").is_file():
+                return candidate / f"{entity}.cs"
+    return None
+
+
 # --- Katalog -----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
@@ -69,7 +79,10 @@ def client_with(monkeypatch):
 )
 def test_catalog_matches_backend_entities(area, entity):
     """Jeder bool-Befund im Backend steht im Katalog und umgekehrt."""
-    source = (Path(__file__).parents[2] / "Entities" / f"{entity}.cs").read_text(encoding="utf-8-sig")
+    entity_file = _find_backend_entity(entity)
+    if entity_file is None:
+        pytest.skip("Backend-Entities nicht gefunden (Dienst ohne Backend ausgecheckt).")
+    source = entity_file.read_text(encoding="utf-8-sig")
     flags = {name[0].lower() + name[1:] for name in re.findall(r"public bool (\w+)", source)}
     assert flags == set(FINDINGS_BY_AREA[area])
 
