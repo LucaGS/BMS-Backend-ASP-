@@ -285,3 +285,67 @@ def test_unknown_model_falls_back_to_an_available_flash_model(monkeypatch):
     assert asyncio.run(analyzer.analyze("Totholz", [ImageInput(JPEG, "image/jpeg")], "")) == expected
     assert used_models == ["gemini-flash-latest", "gemini-3.6-flash"]
     assert analyzer.model == "gemini-3.6-flash"
+
+
+def test_overloaded_model_is_retried_then_replaced(monkeypatch):
+    from google.genai import errors
+
+    from app import gemini
+    from app.gemini import ImageInput
+
+    monkeypatch.setattr(gemini, "RETRY_BASE_SECONDS", 0)
+    analyzer = GeminiAnalyzer(api_key="test-key", model="gemini-3.6-flash")
+    used_models = []
+    expected = raw(description="ok")
+
+    async def fake_generate_content(*, model, contents, config):
+        used_models.append(model)
+        if model == "gemini-3.6-flash":
+            raise errors.ServerError(503, {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}})
+        return SimpleNamespace(parsed=expected, text=None)
+
+    class Pager:
+        def __aiter__(self):
+            async def gen():
+                for name in ["models/gemini-3.6-flash", "models/gemini-3.6-flash-lite"]:
+                    yield SimpleNamespace(name=name, supported_actions=["generateContent"])
+            return gen()
+
+    async def fake_list(**_):
+        return Pager()
+
+    monkeypatch.setattr(analyzer._client.aio.models, "generate_content", fake_generate_content)
+    monkeypatch.setattr(analyzer._client.aio.models, "list", fake_list)
+
+    assert asyncio.run(analyzer.analyze("Totholz", [ImageInput(JPEG, "image/jpeg")], "")) == expected
+    assert used_models == ["gemini-3.6-flash"] * 3 + ["gemini-3.6-flash-lite"]
+
+
+def test_overload_without_alternative_returns_503(monkeypatch):
+    from google.genai import errors
+
+    from app import gemini
+
+    monkeypatch.setattr(gemini, "RETRY_BASE_SECONDS", 0)
+    analyzer = GeminiAnalyzer(api_key="test-key", model="gemini-3.6-flash")
+
+    async def fake_generate_content(*, model, contents, config):
+        raise errors.ServerError(503, {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}})
+
+    class Pager:
+        def __aiter__(self):
+            async def gen():
+                if False:
+                    yield None
+            return gen()
+
+    async def fake_list(**_):
+        return Pager()
+
+    monkeypatch.setattr(analyzer._client.aio.models, "generate_content", fake_generate_content)
+    monkeypatch.setattr(analyzer._client.aio.models, "list", fake_list)
+
+    with pytest.raises(AnalyzerError) as exc:
+        asyncio.run(analyzer.analyze("Totholz", [], ""))
+    assert exc.value.status_code == 503
+    assert "überlastet" in exc.value.message
