@@ -2,13 +2,14 @@
 
 Software für Baumkontrolleure: Bäume der Kunden verwalten, Kontrollen dokumentieren und Auswertungen erstellen.
 
-Dieses Monorepo enthält drei eigenständige Dienste. Jeder Ordner wird auf Railway als eigener Service mit eigenem Root-Verzeichnis gebaut.
+Dieses Monorepo enthält vier eigenständige Dienste. Jeder Ordner wird auf Railway als eigener Service mit eigenem Root-Verzeichnis gebaut.
 
 | Ordner | Dienst | Technik | Railway Root-Verzeichnis | Watch Path |
 |---|---|---|---|---|
 | [`frontend/`](frontend/) | Web-App | React 19, Vite 6, TypeScript (in `frontend/vite-react-template-main/`) | `/frontend` | `/frontend/**` |
 | [`backend/`](backend/) | REST-API | ASP.NET Core 8, EF Core, PostgreSQL | `/backend` | `/backend/**` |
 | [`ai-service/`](ai-service/) | KI-Befunde aus Foto und Sprache | Python 3.13, FastAPI, Google Gemini | `/ai-service` | `/ai-service/**` |
+| [`admin-dashboard/`](admin-dashboard/) | Admin-Dashboard (Betrieb und Monetarisierung) | React 19, Vite 6, TypeScript | `/admin-dashboard` | `/admin-dashboard/**` |
 
 Der Rest dieser Datei beschreibt die technische Architektur und wie die Abläufe von Ende zu Ende funktionieren. Alle Angaben stammen aus dem Code (Stand `main`, Dezember 2026) und aus der Railway-Konfiguration des Projekts **BMS**.
 
@@ -36,10 +37,12 @@ flowchart LR
     subgraph Nutzer
         K["Baumkontrolleur<br/>Browser / Handy"]
         C["Kunde<br/>Browser, ohne Login"]
+        A["Admin<br/>Browser"]
     end
 
     subgraph Railway["Railway-Projekt BMS (Region europe-west4)"]
         FE["Frontend<br/>BMS-Frontnend-React-<br/>vite preview"]
+        AD["admin-dashboard<br/>vite preview"]
         BE["Backend<br/>BMS BACKEND<br/>ASP.NET Core 8"]
         AI["ai-service<br/>FastAPI<br/>(keine öffentliche Domain)"]
         DB[("Postgres 17<br/>Volume")]
@@ -53,6 +56,8 @@ flowchart LR
     C -- "HTTPS: /freigabe/:token" --> FE
     K -- "HTTPS + JWT: /api/..." --> BE
     C -- "HTTPS ohne Login: /api/Public/Share/..." --> BE
+    A -- "HTTPS: HTML/JS laden" --> AD
+    A -- "HTTPS + JWT mit Rolle Admin: /api/Admin/..." --> BE
     BE -- "privates Netz<br/>X-Internal-Token" --> AI
     BE -- "Npgsql / EF Core" --> DB
     AI -- "HTTPS + API-Key" --> G
@@ -72,7 +77,7 @@ Das Frontend ist eine reine Single-Page-App. Der Frontend-Dienst liefert nur die
 | UI | Bootstrap 5 plus eigene Styles (`src/styles/apple-theme.css`, `mobile-first.css`, `consistency.css`), mobil zuerst mit Bottom-Navigation |
 | Struktur | Feature-Ordner nach Fachthema: `src/features/<thema>/{components,pages,forms,utils,hooks}`, gemeinsame Bausteine in `src/shared/`, Datentypen und Mapper in `src/entities/`, Layout in `src/widgets/` |
 | Seiten | Lazy geladen über `React.lazy` in `src/app/App.tsx` |
-| API-Adresse | Fest in `src/shared/config/appConfig.ts` (`API_BASE_URL`), siehe [Abschnitt 11](#11-bekannte-eigenheiten-und-offene-punkte) |
+| API-Adresse | Build-Variable `VITE_API_BASE_URL` (`src/shared/config/appConfig.ts`). Ohne Variable: `npm run dev` nutzt `http://localhost:5290`, ein Production-Build das Production-Backend |
 | HTTP | `authFetch` in `src/shared/lib/auth.ts`: hängt das JWT an, löscht es bei 401/403 |
 | Karten | Leaflet 1.9.4 wird zur Laufzeit von unpkg.com nachgeladen (`src/shared/maps/leafletUtils.ts`), Kacheln von OpenStreetMap |
 | PDF | `@react-pdf/renderer`, im Browser erzeugt, lazy geladen |
@@ -129,12 +134,25 @@ Details zu Feldern und Fehlercodes: [ai-service/README.md](ai-service/README.md)
 
 Railway-Template `postgres-ssl:17` mit Volume unter `/var/lib/postgresql/data`. Das Backend verbindet sich über die Variablen `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `POSTGRES_PASSWORD` (Verbindung mit `Trust Server Certificate=true`). Bilder liegen als `bytea` direkt in der Tabelle `Images`, es gibt keinen separaten Dateispeicher.
 
+### 2.5 Admin-Dashboard (`admin-dashboard/`)
+
+| Thema | Umsetzung |
+|---|---|
+| Framework | React 19, React Router 7, TypeScript 5.7, Vite 6, eigenes schlankes CSS (gleiche Farben wie die App, hell und dunkel) |
+| Login | Gleicher Login wie die App (`POST /api/Auth/Login`). Zugang nur mit Rolle `Admin`: Das Dashboard prüft den `role`-Claim und danach `GET /api/Admin/Me` |
+| Token | Nur in `sessionStorage` (`bms-admin-token`), verschwindet mit dem Tab. Bei 401 meldet das Dashboard ab |
+| Guard | `src/auth/RequireAdmin.tsx` lässt nur gültige, nicht abgelaufene Admin-Tokens durch |
+| Seiten | Übersicht, Nutzer (Abo, Grenzen, Rolle, Sperre), Kunden-Links, KI-Nutzung, Tarife, Rechnungen, Feature-Flags, Ankündigungen, Systemstatus mit Einstellungen, Audit-Log |
+| API-Adresse | `VITE_API_BASE_URL`, Rückfall wie im Frontend |
+| Auslieferung | `vite preview` mit Sicherheits-Headern (`X-Frame-Options: DENY`, `noindex`, `no-referrer`). Erlaubte Hosts: `*.up.railway.app` und `ADMIN_ALLOWED_HOSTS` |
+
 ## 3. Kommunikationswege und Netz
 
 | Von → Nach | Weg | Schutz |
 |---|---|---|
 | Browser → Frontend | Öffentlich, HTTPS über die Railway-Domain | keiner nötig (statische Dateien) |
 | Browser → Backend | Öffentlich, HTTPS über die Railway-Domain des Backends | JWT im `Authorization`-Header, CORS auf die Frontend-Domains beschränkt |
+| Admin-Browser → Backend | Öffentlich, HTTPS | JWT mit Rolle `Admin`, Rolle wird zusätzlich in der Datenbank geprüft; Admin-Domain per `CORS_ALLOWED_ORIGINS` |
 | Kunde → Backend (Kunden-Link) | Öffentlich, HTTPS | Geheimer Token in der URL, Rate Limit, immer 404 bei ungültigem Token |
 | Backend → ai-service | **Privates Railway-Netz** (`*.railway.internal`, IPv6), HTTP | `X-Internal-Token`; der Dienst hat keine öffentliche Domain |
 | Backend → Postgres | Railway-Verbindung über die PG-Variablen | Passwort |
@@ -171,7 +189,7 @@ sequenceDiagram
     B->>B: localStorage["token"] = JWT, Event app-auth-token-changed
 ```
 
-Inhalt des Tokens (`AuthService.CreateToken`): `sub` und `nameidentifier` = User-ID, `unique_name` = Benutzername, `email`, `jti`. Issuer `BMS-Backend`, Audience `BMS-Backend-Users` (aus `appsettings.json`). Das Backend prüft Issuer, Audience, Laufzeit und Signatur.
+Inhalt des Tokens (`AuthService.CreateToken`): `sub` und `nameidentifier` = User-ID, `unique_name` = Benutzername, `email`, `jti` und `role` (`User` oder `Admin`). Issuer `BMS-Backend`, Audience `BMS-Backend-Users` (aus `appsettings.json`). Das Backend prüft Issuer, Audience, Laufzeit und Signatur.
 
 ### 4.2 Signaturschlüssel
 
@@ -185,7 +203,36 @@ Inhalt des Tokens (`AuthService.CreateToken`): `sub` und `nameidentifier` = User
 4. Jeder Service filtert **jede** Abfrage auf `UserId == aktueller Nutzer`. Fremde IDs liefern 404, nicht 403.
 5. Antwortet das Backend mit 401 oder 403, löscht das Frontend das Token. Die App wechselt in den ausgeloggten Zustand, und der Bild-Cache im Speicher wird geleert.
 
-Die Trennung zwischen Kontrolleuren liegt also vollständig in den Services. Es gibt keine Rollen und keine Datenbank-Policies.
+Die Trennung zwischen Kontrolleuren liegt also vollständig in den Services. Daran ändern die Rollen nichts: Auch ein Admin sieht in den normalen Endpunkten nur seine eigenen Daten. Fremde Daten gibt es nur unter `/api/Admin/...`. Datenbank-Policies gibt es nicht.
+
+Gesperrte Nutzer (`User.IsSuspended`) weist die JWT-Middleware sofort mit 401 ab, auch mit noch gültigem Token. Der Login liefert für sie „Wrong credentials“.
+
+### 4.4 Rollen und Admin-Zugang
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant AD as admin-dashboard
+    participant API as Backend
+    participant C as UserAccessCache (30 s)
+    participant DB as Postgres
+
+    AD->>API: POST /api/Auth/Login
+    API-->>AD: JWT mit role=Admin
+    AD->>AD: role-Claim prüfen, sonst abweisen
+    AD->>API: GET /api/Admin/Me
+    API->>API: Policy AdminOnly: RequireRole("Admin")
+    API->>C: Ist die Nutzer-ID noch Admin und nicht gesperrt?
+    C->>DB: nur bei leerem Cache
+    API-->>AD: 200, sonst 403
+```
+
+- **Rollen:** `User` (Standard) und `Admin`, Spalte `Users.Role`. Die Migration gibt allen bestehenden Konten `User`.
+- **Policy `AdminOnly`** (`Services/Admin/AdminAccess.cs`) schützt alle Controller unter `/api/Admin/...`: `role`-Claim `Admin` **und** aktuelle Rolle in der Datenbank. Ohne Token gibt es 401, mit Nutzer-Token 403. Ein Rollenentzug wirkt damit nach spätestens 30 Sekunden, obwohl ein Token 30 Tage gilt.
+- **Keine Selbst-Beförderung:** `UserDto` hat kein Rollenfeld, und `AuthService.RegisterAsync` setzt immer `User`. Ein Test schickt bewusst `"role":"Admin"` mit.
+- **Erster Admin:** Railway-Variable `ADMIN_BOOTSTRAP_USERNAMES` (kommagetrennte Benutzernamen). Beim Start macht das Backend **bestehende** Konten mit diesen Namen zu Admins und schreibt das ins Audit-Log. Es legt nie selbst ein Konto an und kennt kein Passwort. Danach die Variable wieder entfernen, sonst würde ein später registriertes Konto mit diesem Namen beim nächsten Start ebenfalls Admin.
+- **Weitere Admins** vergibt ein Admin im Dashboard (Nutzer → Zum Admin machen). Sich selbst kann ein Admin weder die Rolle entziehen noch sperren.
+- **Audit-Log:** Jede schreibende Admin-Aktion landet in `AdminAuditLogs` mit Zeitpunkt, Admin-ID, Admin-Name, Aktion, Ziel, Details und IP.
 
 ## 5. Datenmodell
 
@@ -210,6 +257,10 @@ erDiagram
         string Username
         string HashedPassword
         string Email
+        string Role "User oder Admin"
+        datetime CreatedAt "optional"
+        datetime LastLoginAt "optional"
+        bool IsSuspended
     }
     GreenArea {
         int Id PK
@@ -302,6 +353,8 @@ Wichtige Regeln im Modell:
 - **Baumnummer** ist pro Nutzer eindeutig (Unique-Index auf `UserId, Number`).
 - **Nächste Kontrolle** (`Tree.NextInspection`) wird beim Speichern einer Kontrolle auf „jetzt + Intervall in Monaten“ gesetzt. Nie kontrollierte Bäume haben `DateTime.MinValue`.
 - **Maßnahmen** (`ArboriculturalMeasure`) sind ein eigener Katalog je Nutzer und werden Kontrollen n:m zugeordnet.
+- **Admin-Tabellen** (`Entities/Admin/AdminEntities.cs`), alle nur über `/api/Admin/...` erreichbar: `Plans` (Tarife mit Preisen und Grenzen, beim ersten Start mit Free, Pro und Business befüllt), `UserSubscriptions` (höchstens ein Abo je Nutzer, mit Rabatt und eigenen Grenzen), `Invoices`, `FeatureFlags`, `Announcements`, `AiUsageEvents` (jeder KI-Aufruf mit Dauer und Erfolg), `AdminAuditLogs` und `SystemSettings`.
+- **Grenzen werden noch nicht durchgesetzt.** Das Dashboard zeigt Nutzung gegen Grenze und markiert Überschreitungen. Die App kann Tarif, Grenzen und Flags über `GET /api/Features` lesen; das Sperren beim Überschreiten ist ein eigener nächster Schritt.
 
 ## 6. Abläufe von Ende zu Ende
 
@@ -517,9 +570,17 @@ flowchart TD
 
 Die geführten Anleitungen (`features/tutorial/`) bedienen die **echte Oberfläche**: Ein Regisseur (`director.ts`) bewegt einen sichtbaren Finger, tippt Felder an und setzt Werte über native Setter plus `input`- und `change`-Events. Dabei entstehen echte Beispieldaten über die normale API (Grünfläche, Baum, Kontrolle, Maßnahme, Beispielfoto). Am Ende löscht `cleanup.ts` sie wieder per `DELETE`. Den Fortschritt hält `localStorage` (`bms-tutorial`) fest, damit die Tour auch nach einem Neuladen weiterläuft.
 
-### 6.10 Geplant: Baum per Foto und Diktat anlegen
+### 6.10 Baum per Foto und Diktat anlegen
 
-Wird gerade im Thread „KI-Befunde aus Foto und Sprache“ gebaut und ist noch nicht in `main`. Vorgesehen ist derselbe Weg wie in 6.4: Fotos und Diktat gehen vom Browser ans Backend, das Backend reicht sie über das private Netz an den `ai-service` weiter, und die Antwort belegt das Baum-Formular vor (Art, Maße). Gespeichert wird weiter über `POST /api/Trees/Create`. Dieser Abschnitt wird ergänzt, sobald die Funktion gemergt ist.
+Gleicher Weg wie in 6.4, nur für das Formular „Baum anlegen“:
+
+1. Im Baum-Formular nimmt der Kontrolleur bis zu 4 Fotos auf und diktiert Art und Maße (`features/trees/ai/`).
+2. `POST /api/TreeSuggestions/Analyze` (multipart: `Transcript`, optional `GreenAreaId`, `Images`). Das Backend prüft Größe, Typ und Rate Limit wie in 6.4 und gibt den Namen der Grünfläche als Kontext mit.
+3. Das Backend reicht die Anfrage über das private Netz an `POST /analyze-tree` des `ai-service` weiter.
+4. Die Antwort (Art mit Sicherheit, Nummer, Höhe, Kronendurchmesser, Stämme, Stammdurchmesser, Verkehrssicherheitserwartung, jeweils mit „geschätzt“-Markierung) belegt das Formular vor. `treeAiSuggestion.ts` bereinigt die Werte.
+5. Gespeichert wird weiter über `POST /api/Trees/Create`. Die Fotos werden nach dem Speichern als Baumfotos hochgeladen und stehen bei der ersten Kontrolle vorausgewählt zur Verfügung.
+
+Jeder Aufruf (Kontrolle und Baum) wird in `AiUsageEvents` mitgeschrieben und erscheint im Admin-Dashboard unter KI-Nutzung.
 
 ## 7. API-Übersicht
 
@@ -556,19 +617,44 @@ Alle Pfade sind relativ zur Backend-Domain. 🔒 = JWT nötig.
 | GET | `/api/Public/Share/{token}/Images/{imageId}` | | Bild für Kundenansicht |
 | GET | `/api/InspectionSuggestions/Status` | 🔒 | Ist die KI eingerichtet? |
 | POST | `/api/InspectionSuggestions/Analyze` | 🔒 | KI-Vorschlag (multipart, Rate Limit) |
+| POST | `/api/TreeSuggestions/Analyze` | 🔒 | KI-Vorschlag für „Baum anlegen“ (multipart, Rate Limit) |
+| GET | `/api/Features` | 🔒 | Tarif, Grenzen und eingeschaltete Feature-Flags des Nutzers |
+| GET | `/api/Announcements/Active` | 🔒 | Aktive Ankündigungen für den Nutzer |
 | GET | `/` | | Lebenszeichen „BMS Backend API is running!“ |
+
+Admin-Endpunkte, alle mit Policy `AdminOnly` (🛡 = JWT mit Rolle `Admin`, 401 ohne Token, 403 für normale Nutzer):
+
+| Methode | Pfad | Zweck |
+|---|---|---|
+| GET | `/api/Admin/Me` | Angemeldeter Admin |
+| GET | `/api/Admin/Stats`, `/api/Admin/Stats/Activity?days=` | Kennzahlen, Tagesverlauf |
+| GET | `/api/Admin/Users?filter=`, `/api/Admin/Users/{id}` | Nutzerübersicht und Details mit Nutzung, Abo, Rechnungen |
+| PUT | `/api/Admin/Users/{id}/Role` | Rolle `User` oder `Admin` setzen |
+| POST | `/api/Admin/Users/{id}/Suspend`, `/Unsuspend` | Sperren, entsperren |
+| PUT / DELETE | `/api/Admin/Users/{id}/Subscription` | Abo und eigene Grenzen setzen, entfernen |
+| GET | `/api/Admin/Users/Export` | CSV |
+| GET / DELETE | `/api/Admin/ShareLinks`, `/api/Admin/ShareLinks/{id}` | Alle Kunden-Links (ohne Token), widerrufen |
+| GET | `/api/Admin/AuditLog?action=` | Audit-Log |
+| GET / POST / PUT / DELETE | `/api/Admin/Plans` | Tarife |
+| GET / POST / DELETE | `/api/Admin/Invoices`, `PUT /{id}/Status`, `POST /Generate`, `GET /Export` | Rechnungen |
+| GET / POST / PUT / DELETE | `/api/Admin/FeatureFlags` | Feature-Flags |
+| GET / POST / PUT / DELETE | `/api/Admin/Announcements` | Ankündigungen |
+| GET | `/api/Admin/AiUsage?days=` | KI-Nutzung und geschätzte Kosten |
+| GET | `/api/Admin/System/Status` | Datenbank, KI-Dienst, Konfiguration |
+| GET / PUT | `/api/Admin/System/Settings` | KI-Kosten je Aufruf, Rechnungspräfix, USt, Testphase |
 
 ## 8. Deployment auf Railway
 
 ### 8.1 Aufbau
 
-Ein Railway-Projekt **BMS** mit zwei Umgebungen, **production** und **Demo**. Jede Umgebung hat dieselben vier Dienste. Alle drei Code-Dienste bauen aus diesem Repo, Branch `main`. Alle laufen in `europe-west4`, mit App-Sleeping (schlafen ohne Verkehr, erste Anfrage weckt sie).
+Ein Railway-Projekt **BMS** mit zwei Umgebungen, **production** und **Demo**. Jede Umgebung hat dieselben vier Dienste, dazu kommt der neue Dienst `admin-dashboard` (siehe [8.4](#84-railway-checkliste-admin-dashboard)). Alle Code-Dienste bauen aus diesem Repo, Branch `main`. Alle laufen in `europe-west4`, mit App-Sleeping (schlafen ohne Verkehr, erste Anfrage weckt sie).
 
 | Railway-Dienst | Root-Verzeichnis | Watch Paths | Builder | Öffentliche Domain (production / Demo) | Privater Name |
 |---|---|---|---|---|---|
 | `BMS-Frontnend-React-` | `/frontend` | `/frontend/**` | Nixpacks (`frontend/nixpacks.toml`) | `baum-verwaltungs-system.up.railway.app` / `bms-frontnend-react-demo.up.railway.app` | `bms-frontnend-react` |
 | `BMS BACKEND` | `/backend` | `/backend/**` | Nixpacks laut Dienst-Einstellung, `backend/Dockerfile` liegt bei | `spring-boot-production-8988.up.railway.app` / `bms-backend-demo.up.railway.app` | `spring-boot` (historischer Name) |
 | `ai-service` | `/ai-service` | `/ai-service/**` | Dockerfile | keine | über `AI_SERVICE_URL` |
+| `admin-dashboard` (neu) | `/admin-dashboard` | `/admin-dashboard/**` | Nixpacks (`admin-dashboard/nixpacks.toml`) | wird beim Anlegen vergeben | – |
 | `Postgres` | – | – | Image `postgres-ssl:17` | keine | – |
 
 Durch die Watch Paths baut ein Push auf `main` nur die Dienste neu, deren Ordner sich geändert hat. Eine reine README-Änderung im Wurzelordner löst also keinen Build aus.
@@ -582,6 +668,7 @@ flowchart LR
     M -->|Änderung in /backend/**| B2[Backend Demo]
     M -->|Änderung in /ai-service/**| A1[ai-service production]
     M -->|Änderung in /ai-service/**| A2[ai-service Demo]
+    M -->|Änderung in /admin-dashboard/**| D1[admin-dashboard]
     B1 -->|beim Start| MIG[EF-Migrationen anwenden]
 ```
 
@@ -604,18 +691,38 @@ start:   cd vite-react-template-main && npm run preview -- --host 0.0.0.0 --port
 | Backend | `JWT_SECRET_KEY` | Alter Name des Schlüssels, nur Rückfall. Sollte nach der Rotation entfernt werden |
 | Backend | `AI_SERVICE_URL` | z. B. `http://<ai-service>.railway.internal:8000` |
 | Backend | `AI_SERVICE_TOKEN` | Gemeinsames Geheimnis mit dem KI-Dienst |
-| Backend | `CORS_ALLOWED_ORIGINS` | optional, sonst gilt die Liste aus `appsettings.json` (beide Frontend-Domains und `localhost:5173`) |
+| Backend | `CORS_ALLOWED_ORIGINS` | optional, Semikolon-getrennt. **Ergänzt** die Liste aus `appsettings.json` (beide Frontend-Domains, `localhost:5173`, `localhost:5174`), z. B. um die Admin-Domain |
+| Backend | `ADMIN_BOOTSTRAP_USERNAMES` | optional, nur für den ersten Admin: bestehende Benutzernamen, die beim Start Admin werden. Danach entfernen |
 | ai-service | `GEMINI_API_KEY` | Google-AI-Studio-Key |
 | ai-service | `AI_SERVICE_TOKEN` | Muss dem Backend-Wert entsprechen |
 | ai-service | `PORT` | `8000` |
 | ai-service | `GEMINI_MODEL`, `MAX_IMAGES`, `MAX_IMAGE_BYTES`, `LOG_LEVEL` | optional |
-| Frontend | – | keine; die Backend-Adresse steht im Code |
+| Frontend | `VITE_API_BASE_URL` | optional, Backend-Adresse zur Build-Zeit. Ohne Variable: Production-Backend |
+| admin-dashboard | `VITE_API_BASE_URL` | Backend-Adresse zur Build-Zeit, z. B. `https://spring-boot-production-8988.up.railway.app` |
+| admin-dashboard | `ADMIN_ALLOWED_HOSTS` | optional, eigene Domain(s) für `vite preview`, kommagetrennt. `*.up.railway.app` ist immer erlaubt |
 
 Variablen-Änderungen zeigt Railway als „staged changes“. Sie wirken erst nach **Deploy**.
 
 ### 8.3 Datenbank-Migrationen
 
 Migrationen werden lokal erzeugt (`dotnet ef migrations add <Name>` im Ordner `backend/`) und eingecheckt. Beim Start wendet das Backend außerhalb von Development alle offenen Migrationen an. Neue Migrationen erzeugt es zur Laufzeit nicht. Schlägt eine Migration fehl, bricht der Start mit einer Ausnahme ab; das steht dann in den Deploy-Logs.
+
+Die Migration `AddUserRolesAndAdminDashboard` fügt `Users.Role` (Standard `User`), `CreatedAt`, `LastLoginAt`, `IsSuspended` und `SuspendedReason` hinzu und legt die Admin-Tabellen an. Sie löscht und ändert keine bestehenden Daten. Bestehende Konten haben kein `CreatedAt`; „neue Nutzer“ zählt also erst ab dem Deploy.
+
+### 8.4 Railway-Checkliste Admin-Dashboard
+
+Nach dem Merge, in dieser Reihenfolge:
+
+1. **Backend deployen** (passiert durch den Merge). In den Deploy-Logs prüfen, dass die Migration `AddUserRolesAndAdminDashboard` durchgelaufen ist.
+2. **Ersten Admin festlegen:** Beim Dienst `BMS BACKEND` die Variable `ADMIN_BOOTSTRAP_USERNAMES` auf deinen BMS-Benutzernamen setzen und deployen. Im Log steht danach „… ist jetzt Admin“.
+3. **Variable wieder entfernen** und erneut deployen. Die Rolle bleibt in der Datenbank.
+4. **Neuen Dienst anlegen:** Im Projekt BMS „New Service → GitHub Repo“, dieses Repo, Branch `main`. In den Einstellungen Root Directory `/admin-dashboard` und Watch Paths `/admin-dashboard/**`. Builder ist Nixpacks (über `nixpacks.toml`).
+5. **Variable `VITE_API_BASE_URL`** beim Admin-Dienst setzen, z. B. `https://spring-boot-production-8988.up.railway.app`. Sie wird beim Build eingebaut, also danach neu bauen.
+6. **Domain erzeugen** (Settings → Networking → Generate Domain).
+7. **CORS:** Beim Backend `CORS_ALLOWED_ORIGINS` auf die Admin-Domain setzen, z. B. `https://bms-admin-production.up.railway.app`, und deployen. Die Liste aus `appsettings.json` bleibt erhalten.
+8. **Testen:** Admin-Domain öffnen, mit deinem BMS-Konto anmelden. Unter Systemstatus sollte alles grün sein; der Hinweis zu `ADMIN_BOOTSTRAP_USERNAMES` verschwindet nach Schritt 3.
+9. **Aufräumen:** Die Variable `ADMIN_PASSWORD` wird nicht mehr gebraucht und kann beim Backend gelöscht werden.
+10. **Optional Demo:** Für die Demo-Umgebung dasselbe mit dem Demo-Backend. Beim Demo-Frontend `VITE_API_BASE_URL=https://bms-backend-demo.up.railway.app` erst setzen, wenn das Demo-Frontend wirklich die Demo-Datenbank nutzen soll; heute sieht es die Production-Daten.
 
 ## 9. Lokale Entwicklung
 
@@ -631,6 +738,11 @@ cd frontend/vite-react-template-main
 npm install --legacy-peer-deps
 npm run dev
 
+# Admin-Dashboard: http://localhost:5174
+cd admin-dashboard
+npm install
+npm run dev
+
 # KI-Dienst (optional): http://localhost:8000
 cd ai-service
 python -m venv .venv && . .venv/bin/activate
@@ -640,7 +752,8 @@ GEMINI_API_KEY=... uvicorn app.main:app --reload --port 8000
 
 Hinweise:
 
-- Das Frontend spricht standardmäßig mit dem **Production-Backend** (`API_BASE_URL` in `src/shared/config/appConfig.ts`). Für ein lokales Backend dort vorübergehend `http://localhost:5290` eintragen und die Änderung nicht committen.
+- Frontend und Admin-Dashboard sprechen mit `npm run dev` standardmäßig mit dem **lokalen Backend** (`http://localhost:5290`). Für ein anderes Backend `VITE_API_BASE_URL` in `.env.local` setzen (Vorlage: `.env.example`).
+- Lokal Admin werden: Mit InMemory-Datenbank zuerst in der App registrieren, dann das Backend mit `ADMIN_BOOTSTRAP_USERNAMES=<name>` neu starten. Weil die InMemory-Datenbank beim Neustart leer ist, geht das nur mit echter Postgres (siehe unten) dauerhaft.
 - Die InMemory-Datenbank ist nach jedem Neustart leer, und ohne `AppSettings__Token` sind auch alle Tokens ungültig. Für feste Tokens: `export AppSettings__Token=$(openssl rand -base64 64 | tr -d '\n')`.
 - Für die KI lokal im Backend `AI_SERVICE_URL=http://localhost:8000` setzen. Ohne `AI_SERVICE_TOKEN` prüft der Dienst kein Token.
 - Mit echter Postgres lokal: die PG-Variablen setzen und `ASPNETCORE_ENVIRONMENT=Production` starten. Dann laufen die Migrationen.
@@ -649,13 +762,15 @@ Hinweise:
 
 | Teil | Befehl | Inhalt |
 |---|---|---|
-| Backend | `cd backend && dotnet test` | xUnit: Auth und Token, Benutzerkontext, Services (Besitzprüfung, Konflikte, Kaskaden, Bearbeitbarkeit am selben Tag), Kunden-Link-Endpunkte, KI-Controller |
+| Backend | `cd backend && dotnet test` | xUnit: Auth und Token, Benutzerkontext, Services (Besitzprüfung, Konflikte, Kaskaden, Bearbeitbarkeit am selben Tag), Kunden-Link-Endpunkte, KI-Controller, Rollen-Claim, 401/403 für alle Admin-Endpunkte, keine Selbst-Beförderung über Register, Rollenentzug mit altem Token, Bootstrap, Sperren, Abos, Rechnungen, Flags |
 | Frontend | `cd frontend/vite-react-template-main && npm test` | Vitest mit Testing Library und happy-dom: Seiten, Formulare, Kunden-Link, Erinnerungsmail, Hilfe-Chat, Tour, i18n |
+| admin-dashboard | `cd admin-dashboard && npm test` | Vitest: Login-Ablauf (Admin, Nicht-Admin, 403, falsche Daten), Guard, Token-Auswertung, `VITE_API_BASE_URL` |
 | ai-service | `cd ai-service && pytest` | Endpunkte, Bereinigung, Modellauswahl, Abgleich des Befundkatalogs mit den Backend-Entities |
 
 ## 11. Bekannte Eigenheiten und offene Punkte
 
-- **Feste Backend-Adresse im Frontend.** `API_BASE_URL` zeigt auf das Production-Backend. Damit spricht auch das **Demo-Frontend mit dem Production-Backend und dessen Datenbank**, obwohl es ein eigenes Demo-Backend (`bms-backend-demo.up.railway.app`) gibt. Abhilfe wäre eine Build-Variable (`VITE_API_BASE_URL`) je Umgebung.
+- **Demo-Frontend nutzt das Production-Backend.** Die Adresse kommt jetzt aus `VITE_API_BASE_URL`. Solange die Variable beim Demo-Frontend nicht gesetzt ist, spricht es weiter mit dem Production-Backend und dessen Datenbank.
+- **Tarifgrenzen werden noch nicht durchgesetzt** (siehe Abschnitt 5). Rechnungen sind reine Datensätze ohne Zahlungsanbieter und ohne PDF.
 - **Kaum Fremdschlüssel** zwischen Grünfläche, Baum, Kontrolle und Bild. Die Konsistenz hängt an den Lösch-Routinen in den Services (siehe Abschnitt 5).
 - **Bilder in der Datenbank** (`bytea`). Das ist einfach und durch das Caching günstig, lässt aber die Datenbank mit der Zahl der Fotos wachsen. Das Volume ist 5 GB groß.
 - **Leaflet von unpkg.com.** Karten brauchen Zugriff auf unpkg.com und OpenStreetMap. Ohne Netz gibt es keine Karte.

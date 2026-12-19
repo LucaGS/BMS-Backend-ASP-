@@ -1,4 +1,5 @@
-﻿using DotNet8.WebApi.Entities;
+using DotNet8.WebApi.Entities;
+using DotNet8.WebApi.Entities.Admin;
 using Microsoft.EntityFrameworkCore;
 
 namespace DotNet8.WebApi.Data
@@ -15,6 +16,23 @@ namespace DotNet8.WebApi.Data
         public DbSet<Image> Images { get; set; }
         public DbSet<ArboriculturalMeasure> ArboriculturalMeasures { get; set; }
         public DbSet<GreenAreaShareLink> GreenAreaShareLinks { get; set; }
+
+        // Admin-Dashboard und Monetarisierung
+        public DbSet<Plan> Plans { get; set; }
+        public DbSet<UserSubscription> UserSubscriptions { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+        public DbSet<FeatureFlag> FeatureFlags { get; set; }
+        public DbSet<Announcement> Announcements { get; set; }
+        public DbSet<AiUsageEvent> AiUsageEvents { get; set; }
+        public DbSet<AdminAuditLog> AdminAuditLogs { get; set; }
+        public DbSet<SystemSetting> SystemSettings { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            // Bestehende Konten bekommen bei der Migration die Rolle "User".
+            modelBuilder.Entity<User>().Property(u => u.Role).HasMaxLength(20).HasDefaultValue("User");
+        }
 
     }
 }
