@@ -1,6 +1,7 @@
 using DotNet8.WebApi.Data;
 using DotNet8.WebApi.Dtos;
 using DotNet8.WebApi.Entities;
+using DotNet8.WebApi.Services.Admin;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -25,7 +26,14 @@ namespace DotNet8.WebApi.Services
             {
                 return null;
             }
-             return CreateToken(user);
+            if (user.IsSuspended)
+            {
+                // Im Admin-Dashboard gesperrt.
+                return null;
+            }
+            user.LastLoginAt = DateTime.UtcNow;
+            await context.SaveChangesAsync();
+            return CreateToken(user);
             
         }
 
@@ -38,7 +46,11 @@ namespace DotNet8.WebApi.Services
             var user = new User
             {
                 Username = request.Username,
-                Email = request.Email
+                Email = request.Email,
+                // Immer "User": die Rolle kommt nie aus der Anfrage, Admins entstehen nur
+                // über das Admin-Dashboard oder ADMIN_BOOTSTRAP_USERNAMES.
+                Role = Roles.User,
+                CreatedAt = DateTime.UtcNow
 
             };
             var hashedPassword = new PasswordHasher<User>()
@@ -58,7 +70,9 @@ namespace DotNet8.WebApi.Services
                 new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
                 new Claim(JwtRegisteredClaimNames.UniqueName, user.Username),
                 new Claim(JwtRegisteredClaimNames.Email, user.Email ?? string.Empty),
-                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+                // Wird im Token als "role" geschrieben. Admin-Endpunkte prüfen zusätzlich die Datenbank.
+                new Claim("role", string.IsNullOrWhiteSpace(user.Role) ? Roles.User : user.Role)
             };
             var key = new SymmetricSecurityKey(JwtSigningKey.GetBytes(configuration));
             var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha512);

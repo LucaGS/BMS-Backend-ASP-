@@ -11,6 +11,7 @@ using System.Text;
 using System.Threading.RateLimiting;
 using DotNet8.WebApi.Controllers;
 using DotNet8.WebApi.Extensions;
+using DotNet8.WebApi.Services.Admin;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -27,9 +28,15 @@ var configuredCorsOrigins = Environment
     .GetEnvironmentVariable("CORS_ALLOWED_ORIGINS")
     ?.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-configuredCorsOrigins ??= builder.Configuration
+// CORS_ALLOWED_ORIGINS ergänzt die Liste aus appsettings.json (z. B. um die Admin-Domain),
+// statt sie zu ersetzen. So kann eine neue Domain per Railway-Variable dazukommen.
+var appsettingsCorsOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")
-    .Get<string[]>();
+    .Get<string[]>() ?? Array.Empty<string>();
+configuredCorsOrigins = (configuredCorsOrigins ?? Array.Empty<string>())
+    .Concat(appsettingsCorsOrigins)
+    .Distinct(StringComparer.OrdinalIgnoreCase)
+    .ToArray();
 
 const string CorsPolicyName = "ConfiguredCorsPolicy";
 
@@ -105,9 +112,32 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             IssuerSigningKey = new SymmetricSecurityKey(JwtSigningKey.GetBytes(builder.Configuration)),
             ValidateIssuerSigningKey = true
         };
+        options.Events = new JwtBearerEvents
+        {
+            // Gesperrte Nutzer werden sofort abgewiesen, auch mit noch gültigem Token.
+            OnTokenValidated = async context =>
+            {
+                if (context.Principal.TryGetUserId(out var userId))
+                {
+                    var access = context.HttpContext.RequestServices.GetRequiredService<UserAccessCache>();
+                    if (await access.IsSuspendedAsync(userId))
+                    {
+                        context.Fail("Account suspended.");
+                    }
+                }
+            }
+        };
     });
 
-builder.Services.AddAuthorization();
+// Admin: role-Claim im Token UND aktuelle Rolle in der Datenbank.
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy(AdminPolicy.Name, policy => policy
+        .RequireAuthenticatedUser()
+        .RequireRole(Roles.Admin)
+        .AddRequirements(new CurrentAdminRequirement()));
+});
+builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, CurrentAdminHandler>();
 
 // ---------------------------------------------------------
 // DI-Services
@@ -120,6 +150,16 @@ builder.Services.AddScoped<IInspectionService, InspectionService>();
 builder.Services.AddScoped<IImageService, ImageService>();
 builder.Services.AddScoped<IArboriculturalMeasuresService, ArboriculturalMeasuresService>();
 builder.Services.AddScoped<IShareLinkService, ShareLinkService>();
+
+// Admin-Dashboard
+builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<UserAccessCache>();
+builder.Services.AddScoped<AdminAuditService>();
+builder.Services.AddScoped<AiUsageRecorder>();
+builder.Services.AddScoped<SystemSettingsService>();
+builder.Services.AddScoped<PlanResolver>();
+builder.Services.AddScoped<AdminUserQuery>();
+builder.Services.AddHttpClient<AiServiceHealthClient>(client => client.Timeout = TimeSpan.FromSeconds(8));
 
 // KI-Vorschläge: Aufruf des Python-Dienstes (ai-service) über Railways privates Netz.
 builder.Services.AddHttpClient<IInspectionAiClient, InspectionAiClient>(client =>
@@ -174,6 +214,13 @@ if (!app.Environment.IsDevelopment())
     // WICHTIG: wendet ALLE bestehenden Migrationen an,
     // erstellt aber KEINE neuen Migrationen.
     db.Database.Migrate();
+}
+
+using (var seedScope = app.Services.CreateScope())
+{
+    var seedDb = seedScope.ServiceProvider.GetRequiredService<AppDbContext>();
+    await AdminSeeder.SeedAsync(seedDb);
+    await AdminBootstrap.RunAsync(seedDb, app.Configuration, app.Logger);
 }
 
 // ---------------------------------------------------------

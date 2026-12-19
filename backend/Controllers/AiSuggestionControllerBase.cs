@@ -1,4 +1,7 @@
+using System.Diagnostics;
+using DotNet8.WebApi.Extensions;
 using DotNet8.WebApi.Services;
+using DotNet8.WebApi.Services.Admin;
 using Microsoft.AspNetCore.Mvc;
 
 namespace DotNet8.WebApi.Controllers
@@ -63,7 +66,9 @@ namespace DotNet8.WebApi.Controllers
                     .Select((image, index) => new InspectionAiImage(streams[index], image.ContentType!, image.FileName))
                     .Concat(storedImages)
                     .ToList();
+                var watch = Stopwatch.StartNew();
                 var result = await aiClient.AnalyzeAsync(path, fields, images, cancellationToken);
+                await RecordUsageAsync(path, result.StatusCode, images.Count, fields.GetValueOrDefault("transcript")?.Length ?? 0, watch.Elapsed);
                 return new ContentResult
                 {
                     StatusCode = result.StatusCode,
@@ -78,6 +83,18 @@ namespace DotNet8.WebApi.Controllers
                     await stream.DisposeAsync();
                 }
             }
+        }
+
+        /// <summary>Speichert den Aufruf für Nutzungsstatistik und Kosten im Admin-Dashboard.</summary>
+        private async Task RecordUsageAsync(string path, int statusCode, int imageCount, int transcriptLength, TimeSpan duration)
+        {
+            var recorder = HttpContext?.RequestServices.GetService<AiUsageRecorder>();
+            if (recorder == null || !User.TryGetUserId(out var userId))
+            {
+                return;
+            }
+            var kind = path == IInspectionAiClient.TreePath ? "tree" : "inspection";
+            await recorder.RecordAsync(userId, kind, statusCode, imageCount, transcriptLength, duration);
         }
 
         protected static List<IFormFile> NonEmpty(IEnumerable<IFormFile>? uploads) =>
