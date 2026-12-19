@@ -1,0 +1,13 @@
+# Railway-Dienst "admin-dashboard": Root-Verzeichnis /admin-dashboard, Watch Path /admin-dashboard/**
+# VITE_API_BASE_URL muss als Variable des Dienstes gesetzt sein (wird beim Build eingebaut).
+[variables]
+NPM_CONFIG_PRODUCTION = "false"
+
+[phases.install]
+cmds = ["npm install"]
+
+[phases.build]
+cmds = ["npm run build"]
+
+[start]
+cmd = "npm run preview -- --host 0.0.0.0 --port ${PORT:-3000}"
